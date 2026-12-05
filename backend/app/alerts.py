@@ -1,0 +1,179 @@
+"""
+Alert rules. Alerts only notify; they never place orders on their own.
+Each rule fires once when its condition becomes true, then re-arms after
+the condition clears.
+"""
+
+import json
+
+from . import db
+
+KINDS = {
+    "SPOT_ABOVE": "Spot crosses above",
+    "SPOT_BELOW": "Spot crosses below",
+    "PREMIUM_ZONE": "Option premium enters a zone",
+    "PCR_ABOVE": "PCR rises above",
+    "PCR_BELOW": "PCR falls below",
+    "PNL_BELOW": "Day P&L falls below (₹)",
+    "PNL_ABOVE": "Day P&L rises above (₹)",
+    "INDICATOR_SIGNAL": "Indicator signal (BUY / EXIT / Call-Put crossover)",
+}
+
+
+def event(level, message, alert_id=None):
+    db.execute("INSERT INTO alert_events(alert_id,level,message,ts) VALUES(?,?,?,?)",
+               (alert_id, level, message, db.ts()))
+    if level in ("warn", "crit"):
+        from . import notifier
+        notifier.push(level, message)
+
+
+# Signal names the trader can subscribe to on an INDICATOR_SIGNAL alert
+INDICATOR_SIGNALS = ["BUY", "SELL", "T1", "EXIT", "Buy TV×IV", "Buy IV angle", "Buy IV>TV", "CALL>PUT", "PUT>CALL",
+                     "STRONG CALL", "STRONG PUT", "VWAP BUY", "VWAP SELL", "MID ▲", "MID ▼"]
+DEFAULT_INDICATOR_SIGNALS = ["BUY", "SELL", "T1", "EXIT", "CALL>PUT", "PUT>CALL", "STRONG CALL", "STRONG PUT"]
+
+
+def seed_defaults():
+    if db.query_one("SELECT id FROM alerts LIMIT 1"):
+        return
+    # Carried over from the original dashboard: ATM call premium ₹170–178.
+    create("PREMIUM_ZONE", {"symbol": "NIFTY", "strike": "ATM", "optType": "CE", "low": 170, "high": 178},
+           "ATM call in ₹170–178 zone")
+
+
+def create(kind, params, label=None):
+    if kind not in KINDS:
+        raise ValueError(f"Unknown alert kind {kind}")
+    if kind == "PREMIUM_ZONE":
+        if float(params["low"]) > float(params["high"]):
+            raise ValueError("Zone low must be below zone high")
+    elif kind == "INDICATOR_SIGNAL":
+        sig = params.get("signals") or DEFAULT_INDICATOR_SIGNALS
+        bad = [x for x in sig if x not in INDICATOR_SIGNALS]
+        if bad:
+            raise ValueError(f"Unknown signals: {bad}")
+        params["signals"] = sig
+        params.setdefault("watch", "selected")
+        if params["watch"] not in ("selected", "opposite", "both"):
+            raise ValueError("watch must be selected, opposite or both")
+    elif "value" not in params:
+        raise ValueError("value is required")
+    aid = db.execute("INSERT INTO alerts(kind,params,label,active,armed,created_at) VALUES(?,?,?,1,1,?)",
+                     (kind, json.dumps(params), label, db.ts()))
+    return aid
+
+
+def list_all():
+    rows = db.query("SELECT * FROM alerts ORDER BY id DESC")
+    for r in rows:
+        r["params"] = json.loads(r["params"])
+        r["kindLabel"] = KINDS.get(r["kind"], r["kind"])
+    return rows
+
+
+def recent_events(limit=50, since_id=0):
+    return db.query("SELECT * FROM alert_events WHERE id>? ORDER BY id DESC LIMIT ?", (since_id, limit))
+
+
+def _chain_for(md, symbol):
+    for (sym, exp), ch in list(md.cache.items()):
+        if sym == symbol and exp is None:
+            return ch
+    for (sym, exp), ch in list(md.cache.items()):
+        if sym == symbol:
+            return ch
+    return None
+
+
+def _condition(a, md, pf):
+    p = a["params"]
+    k = a["kind"]
+    if k.startswith("PNL_"):
+        pnl = pf["account"]["dayPnlPaise"] / 100
+        v = float(p["value"])
+        return (pnl < v if k == "PNL_BELOW" else pnl > v), f"Day P&L ₹{pnl:,.0f}"
+    ch = _chain_for(md, p.get("symbol", "NIFTY"))
+    if not ch:
+        return None, ""
+    if k in ("SPOT_ABOVE", "SPOT_BELOW"):
+        v = float(p["value"])
+        return (ch["spot"] > v if k == "SPOT_ABOVE" else ch["spot"] < v), f"{ch['symbol']} spot {ch['spot']:,.2f}"
+    if k in ("PCR_ABOVE", "PCR_BELOW"):
+        c = sum(r["CE"]["oi"] for r in ch["rows"])
+        pu = sum(r["PE"]["oi"] for r in ch["rows"])
+        pcr = pu / c if c else 0
+        v = float(p["value"])
+        return (pcr > v if k == "PCR_ABOVE" else pcr < v), f"{ch['symbol']} PCR {pcr:.2f}"
+    if k == "PREMIUM_ZONE":
+        strike = ch["atm"] if str(p.get("strike", "ATM")).upper() == "ATM" else int(p["strike"])
+        row = next((r for r in ch["rows"] if r["strike"] == strike), None)
+        if not row:
+            return None, ""
+        ltp = row[p.get("optType", "CE")]["ltp"]
+        ok = float(p["low"]) <= ltp <= float(p["high"])
+        return ok, f"{ch['symbol']} {strike} {p.get('optType','CE')} premium ₹{ltp:.2f} (zone ₹{p['low']}–{p['high']})"
+    return None, ""
+
+
+def _indicator_alert(a, md, settings):
+    """Fire once for each new signal on the last CLOSED bar of the watched contract."""
+    from . import indicator
+    p = a["params"]
+    ch = _chain_for(md, p.get("symbol", "NIFTY"))
+    if not ch:
+        return
+    strike = ch["atm"] if str(p.get("strike", "ATM")).upper() == "ATM" else int(p["strike"])
+    try:
+        # the trader's own script inputs saved with the alert (IV formula, lengths, thresholds…)
+        inputs = {k: v for k, v in (p.get("inputs") or {}).items() if k in indicator.DEFAULTS}
+        expiry = p.get("expiry") if p.get("expiry") in ch.get("expiries", []) else ch["expiry"]
+        res = indicator.run(md, settings, ch["symbol"], expiry, strike, p.get("optType", "CE"),
+                            {**inputs, "tf": int(p.get("tf", 5)), "length": int(p.get("length", 20))}, step=ch["step"])
+    except Exception:
+        return
+    wanted = set(p.get("signals") or DEFAULT_INDICATOR_SIGNALS)
+    sides = ["selected", "opposite"] if p.get("watch") == "both" else [p.get("watch", "selected")]
+    for side in sides:
+        sel = res[side]
+        bars = sel.get("bars") or []
+        if len(bars) < 2:
+            continue
+        closed_t = bars[-2]["t"]      # only fully closed bars, like "once per bar close" in TradingView
+        key = f"indalert:{a['id']}:{side}"
+        if db.get_state(key) == closed_t:
+            continue
+        db.set_state(key, closed_t)
+        # T1 stays true bar after bar; alert only on the bar it is first reached
+        hits = [m["type"] for m in sel.get("markers", []) if m["t"] == closed_t and m["type"] in wanted
+                and (m["type"] != "T1" or m.get("first"))]
+        if hits:
+            name = f"{ch['symbol']} {strike} {sel['optType']} ({p.get('tf', 5)}m)"
+            last = bars[-2]
+            event("warn", f"{name}: {', '.join(hits)} · premium ₹{last['c']} · spot {last['spot']}. "
+                          f"Signal only: check the setup before trading.", a["id"])
+
+
+_last_ind_eval = [0.0]
+
+
+def evaluate(md, settings, pf):
+    import time as _t
+    run_ind = _t.time() - _last_ind_eval[0] > 15
+    if run_ind:
+        _last_ind_eval[0] = _t.time()
+    for a in list_all():
+        if not a["active"]:
+            continue
+        if a["kind"] == "INDICATOR_SIGNAL":
+            if run_ind:
+                _indicator_alert(a, md, settings)
+            continue
+        hit, desc = _condition(a, md, pf)
+        if hit is None:
+            continue
+        if hit and a["armed"]:
+            event("warn", f"{a['label'] or a['kindLabel']}: {desc}", a["id"])
+            db.execute("UPDATE alerts SET armed=0 WHERE id=?", (a["id"],))
+        elif not hit and not a["armed"]:
+            db.execute("UPDATE alerts SET armed=1 WHERE id=?", (a["id"],))

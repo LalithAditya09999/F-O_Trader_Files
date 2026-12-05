@@ -1,0 +1,11 @@
+# Render blueprint: New > Blueprint, pick this repo.
+services:
+  - type: web
+    name: drb-desk
+    runtime: docker
+    plan: free                # sleeps after 15 min idle; paid plans stay up
+    region: singapore         # closest Render region to NSE (no Mumbai region)
+    healthCheckPath: /manifest.webmanifest
+    envVars:
+      - key: NSE_TS_ACCESS_KEY
+        generateValue: true   # Render makes a random key; copy it from the Environment tab

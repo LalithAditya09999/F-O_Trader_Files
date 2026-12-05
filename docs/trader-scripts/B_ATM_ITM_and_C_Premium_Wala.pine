@@ -1,0 +1,717 @@
+//@version=5
+indicator("LIVE ATM Average Time Value Dashboard with ITM Lines", overlay = true, max_lines_count = 500, max_labels_count = 500)
+
+//====================================================
+// INPUTS
+//====================================================
+underlyingSymbol = input.symbol("NSE:NIFTY", "Underlying Symbol")
+
+callOptionSymbol = input.symbol("NSE:NIFTY260512C24100", "Call Option Symbol")
+putOptionSymbol  = input.symbol("NSE:NIFTY260512P24200", "Put Option Symbol")
+
+strikeStep = input.int(50, "Strike Step")
+
+//====================================================
+// LIVE SPOT PRICE
+//====================================================
+spotPrice = request.security(underlyingSymbol, timeframe.period, close)
+
+//====================================================
+// LIVE ATM STRIKE
+//====================================================
+atmStrike = math.round(spotPrice / strikeStep) * strikeStep
+
+//====================================================
+// ITM STRIKES
+//====================================================
+callITM = atmStrike - strikeStep
+
+putITM = atmStrike + strikeStep
+
+//====================================================
+// OPTION PREMIUMS
+//====================================================
+callPremium = request.security(callOptionSymbol, timeframe.period, close)
+
+putPremium = request.security(putOptionSymbol, timeframe.period, close)
+
+//====================================================
+// INTRINSIC VALUES
+//====================================================
+callIntrinsic = math.max(spotPrice - callITM, 0)
+
+putIntrinsic = math.max(putITM - spotPrice, 0)
+
+//====================================================
+// TIME VALUES
+//====================================================
+callTimeValue = callPremium - callIntrinsic
+
+putTimeValue = putPremium - putIntrinsic
+
+averageTimeValue = (callTimeValue + putTimeValue) / 2
+
+//====================================================
+// TREND DETECTION
+//====================================================
+ema20 = ta.ema(spotPrice, 20)
+
+bullTrend = spotPrice > ema20
+
+bearTrend = spotPrice < ema20
+
+//====================================================
+// DASHBOARD COLORS
+//====================================================
+dashboardColor = bullTrend ? color.green : bearTrend ? color.red : color.gray
+
+//====================================================
+// DYNAMIC PREMIUM LINES
+//====================================================
+var line callLine = na
+var line putLine  = na
+
+var label callLabel = na
+var label putLabel  = na
+
+if barstate.islast
+
+    // DELETE OLD OBJECTS
+    line.delete(callLine)
+    line.delete(putLine)
+
+    label.delete(callLabel)
+    label.delete(putLabel)
+//====================================================
+// INTRINSIC VALUE PLOTS
+//====================================================
+callIVPlot = plot(
+     callIntrinsic,
+     title = "CALL IV",
+     color = color.new(color.green, 0),
+     linewidth = 2)
+
+putIVPlot = plot(
+     putIntrinsic,
+     title = "PUT IV",
+     color = color.new(color.purple, 0),
+     linewidth = 2)
+
+//====================================================
+// SAFE MIDDLE LINE
+//====================================================
+safeMiddleLine = averageTimeValue
+
+plot(
+     safeMiddleLine,
+     title = "SAFE MIDDLE LINE",
+     color = color.yellow,
+     linewidth = 2,
+     style = plot.style_line)
+
+//====================================================
+// MOMENTUM CONDITIONS
+//====================================================
+putIVRising = putIntrinsic > putIntrinsic[1]
+
+callIVRising = callIntrinsic > callIntrinsic[1]
+
+// PUT WEAKNESS
+putWeakness =
+     putIVRising and close < open
+
+// PUT STRENGTH
+putStrength =
+     putIVRising and close > open
+
+// CALL WEAKNESS
+callWeakness =
+     callIVRising and close < open
+
+// CALL STRENGTH
+callStrength =
+     callIVRising and close > open
+
+//====================================================
+// BACKGROUND HIGHLIGHT
+//====================================================
+bgcolor(
+     putWeakness ?
+     color.new(color.orange, 85) :
+     na)
+
+bgcolor(
+     callWeakness ?
+     color.new(color.yellow, 88) :
+     na)
+
+//====================================================
+// DIVERGENCE CANDLE COLORS
+//====================================================
+barcolor(
+     putStrength ?
+     color.purple :
+
+     putWeakness ?
+     color.orange :
+
+     callStrength ?
+     color.lime :
+
+     callWeakness ?
+     color.yellow :
+
+     na)
+
+//====================================================
+// LABELS
+//====================================================
+var label callIVLabel = na
+var label putIVLabel  = na
+
+var label stateLabel = na
+
+if barstate.islast
+
+    label.delete(callIVLabel)
+
+    label.delete(putIVLabel)
+
+    label.delete(stateLabel)
+
+    //====================================================
+    // CALL IV LABEL
+    //====================================================
+    callIVLabel := label.new(
+         x = bar_index,
+         y = callIntrinsic,
+         text =
+              "CallIV: " +
+              str.tostring(math.round(callIntrinsic, 2)),
+         style = label.style_label_left,
+         color = color.green,
+         textcolor = color.white,
+         size = size.small)
+
+    //====================================================
+    // PUT IV LABEL
+    //====================================================
+    putIVLabel := label.new(
+         x = bar_index,
+         y = putIntrinsic,
+         text =
+              "PutIV: " +
+              str.tostring(math.round(putIntrinsic, 2)),
+         style = label.style_label_left,
+         color = color.purple,
+         textcolor = color.white,
+         size = size.small)
+
+    //====================================================
+    // STATE LABEL
+    //====================================================
+    marketState =
+         putStrength ? "BUYERS INFLOW" :
+
+         putWeakness ? "BUYERS WEAKENING" :
+
+         callStrength ? "STRONG BUYERS INFLOW" :
+
+         callWeakness ? "BUYERS WEAKENING" :
+
+         "NEUTRAL"
+
+    stateColor =
+         putStrength ? color.purple :
+
+         putWeakness ? color.orange :
+
+         callStrength ? color.lime :
+
+         callWeakness ? color.yellow :
+
+         color.aqua
+
+    stateLabel := label.new(
+         x = bar_index,
+         y = safeMiddleLine,
+         text = marketState,
+         style = label.style_label_up,
+         color = stateColor,
+         textcolor = color.black,
+         size = size.small)
+
+//====================================================
+// DASHBOARD
+//====================================================
+var table dash = table.new(position.bottom_right, 2, 10, border_width = 2)
+
+if barstate.islast
+
+    // ATM
+    table.cell(
+         dash,
+         0,
+         0,
+         "LIVE ATM",
+         bgcolor = dashboardColor,
+         text_color = color.white)
+
+    table.cell(
+         dash,
+         1,
+         0,
+         str.tostring(atmStrike),
+         bgcolor = color.black,
+         text_color = color.yellow)
+
+    // SPOT
+    table.cell(
+         dash,
+         0,
+         1,
+         "SPOT PRICE",
+         bgcolor = dashboardColor,
+         text_color = color.white)
+
+    table.cell(
+         dash,
+         1,
+         1,
+         str.tostring(math.round(spotPrice, 2)),
+         bgcolor = color.black,
+         text_color = color.aqua)
+
+    // CALL ITM
+    table.cell(
+         dash,
+         0,
+         2,
+         "CALL ITM",
+         bgcolor = color.green,
+         text_color = color.white)
+
+    table.cell(
+         dash,
+         1,
+         2,
+         str.tostring(callITM),
+         bgcolor = color.black,
+         text_color = color.lime)
+
+    // PUT ITM
+    table.cell(
+         dash,
+         0,
+         3,
+         "PUT ITM",
+         bgcolor = color.red,
+         text_color = color.white)
+
+    table.cell(
+         dash,
+         1,
+         3,
+         str.tostring(putITM),
+         bgcolor = color.black,
+         text_color = color.orange)
+
+    // CALL PREMIUM
+    table.cell(
+         dash,
+         0,
+         4,
+         "CALL PREMIUM",
+         bgcolor = color.green,
+         text_color = color.white)
+
+    table.cell(
+         dash,
+         1,
+         4,
+         str.tostring(math.round(callPremium, 2)),
+         bgcolor = color.black,
+         text_color = color.lime )
+
+    // PUT PREMIUM
+    table.cell(
+         dash,
+         0,
+         5,
+         "PUT PREMIUM",
+         bgcolor = color.red,
+         text_color = color.white)
+
+    table.cell(
+         dash,
+         1,
+         5,
+         str.tostring(math.round(putPremium, 2)),
+         bgcolor = color.black,
+         text_color = color.orange)
+
+    // CALL TIME VALUE
+    table.cell(
+         dash,
+         0,
+         6,
+         "CALL TIME VALUE",
+         bgcolor = color.green,
+         text_color = color.white)
+
+    table.cell(
+         dash,
+         1,
+         6,
+         str.tostring(math.round(callTimeValue, 2)),
+         bgcolor = color.black,
+         text_color = color.lime)
+
+    // PUT TIME VALUE
+    table.cell(
+         dash,
+         0,
+         7,
+         "PUT TIME VALUE",
+         bgcolor = color.red,
+         text_color = color.white)
+
+    table.cell(
+         dash,
+         1,
+         7,
+         str.tostring(math.round(putTimeValue, 2)),
+         bgcolor = color.black,
+         text_color = color.orange )
+
+    // AVG TIME VALUE
+    table.cell(
+         dash,
+         0,
+         8,
+         "AVG TIME VALUE",
+         bgcolor = color.purple,
+         text_color = color.white )
+
+    table.cell(
+         dash,
+         1,
+         8,
+         str.tostring(math.round(averageTimeValue, 2)),
+         bgcolor = color.black,
+         text_color = color.yellow)
+
+    // TREND
+    trendText = bullTrend ? "BULLISH" : bearTrend ? "BEARISH" : "SIDEWAYS"
+
+    trendColor = bullTrend ? color.lime : bearTrend ? color.red : color.gray
+
+    table.cell(
+         dash,
+         0,
+         9,
+         "TREND",
+         bgcolor = dashboardColor,
+         text_color = color.white)
+
+    table.cell(
+         dash,
+         1,
+         9,
+         trendText,
+         bgcolor = color.black,
+         text_color = trendColor)
+
+//@version=6
+//indicator("Premium Wala (Compressed Visual V4)", overlay = true)
+
+// ==========================
+// 🔧 INPUTS
+// ==========================
+mode =
+     input.string(
+          "Normalized",
+          options = ["Raw", "Normalized", "Scaled"],
+          title = "Premium Display Mode"
+     )
+
+length =
+     input.int(
+          20,
+          "Entry Premium Length"
+     )
+
+scaleFactor =
+     input.float(
+          10.0,
+          "Scale Multiplier (Scaled Mode)"
+     )
+
+targetMult1 =
+     input.float(
+          1.2,
+          "Target 1 Multiplier"
+     )
+
+targetMult2 =
+     input.float(
+          1.5,
+          "Target 2 Multiplier"
+     )
+
+showBG =
+     input.bool(
+          true,
+          "Show Trend Background"
+     )
+
+// ==========================
+// 🎯 VISUAL CONTROL
+// ==========================
+visualCompression =
+     input.float(
+          0.35,
+          "Visual Compression",
+          step = 0.05
+     )
+
+visualOffset =
+     input.float(
+          -40.0,
+          "Visual Offset"
+     )
+
+// ==========================
+// 📊 BASE PREMIUM
+// ==========================
+premium_raw = close
+
+// ==========================
+// 🎯 NORMALIZATION
+// ==========================
+lowestVal =
+     ta.lowest(
+          premium_raw,
+          length
+     )
+
+highestVal =
+     ta.highest(
+          premium_raw,
+          length
+     )
+
+priceRange =
+     math.max(
+          highestVal - lowestVal,
+          0.000001
+     )
+
+// ==========================
+// NORMALIZED
+// ==========================
+premium_norm =
+     (
+          (premium_raw - lowestVal)
+          / priceRange
+     ) * 100
+
+// ==========================
+// SCALED
+// ==========================
+premium_scaled =
+     premium_raw * scaleFactor
+
+// ==========================
+// FINAL PREMIUM
+// ==========================
+premium =
+     mode == "Raw" ?
+     premium_raw :
+
+     mode == "Scaled" ?
+     premium_scaled :
+
+     premium_norm
+
+// ==========================
+// 📈 ENTRY & TARGETS
+// ==========================
+entry =
+     ta.sma(
+          premium,
+          length
+     )
+
+target1 =
+     entry * targetMult1
+
+target2 =
+     entry * targetMult2
+
+// ==========================
+// 📉 TREND
+// ==========================
+isBullish =
+     premium > entry
+
+// ==========================
+// 🎨 VISUAL COMPRESSION
+// ==========================
+premiumVisual =
+     (premium * visualCompression)
+     + visualOffset
+
+entryVisual =
+     (entry * visualCompression)
+     + visualOffset
+
+target1Visual =
+     (target1 * visualCompression)
+     + visualOffset
+
+target2Visual =
+     (target2 * visualCompression)
+     + visualOffset
+
+// ==========================
+// 📊 PLOTS
+// ==========================
+plot(
+     premiumVisual,
+     title = "Current Premium",
+     color = color.white,
+     linewidth = 2)
+
+plot(
+     entryVisual,
+     title = "Entry Premium",
+     color = color.yellow,
+     linewidth = 2)
+
+plot(
+     target1Visual,
+     title = "Target Premium 1",
+     color = color.green,
+     linewidth = 1)
+
+plot(
+     target2Visual,
+     title = "Target Premium 2",
+     color = color.lime,
+     linewidth = 2)
+
+// ==========================
+// 🏷️ LABELS
+// ==========================
+var label premiumLabel = na
+var label entryLabel   = na
+var label target1Label = na
+var label target2Label = na
+
+if barstate.islast
+
+    label.delete(premiumLabel)
+    label.delete(entryLabel)
+    label.delete(target1Label)
+    label.delete(target2Label)
+
+    // CURRENT PREMIUM
+    premiumLabel :=
+         label.new(
+              x = bar_index,
+              y = premiumVisual,
+              text = "Current Premium",
+              style = label.style_label_left,
+              color = color.new(color.white, 0),
+              textcolor = color.black,
+              size = size.tiny)
+
+    // ENTRY PREMIUM
+    entryLabel :=
+         label.new(
+              x = bar_index,
+              y = entryVisual,
+              text = "Entry Premium",
+              style = label.style_label_left,
+              color = color.new(color.yellow, 0),
+              textcolor = color.black,
+              size = size.tiny)
+
+    // TARGET 1
+    target1Label :=
+         label.new(
+              x = bar_index,
+              y = target1Visual,
+              text = "T1",
+              style = label.style_label_left,
+              color = color.new(color.green, 0),
+              textcolor = color.white,
+              size = size.tiny)
+
+    // TARGET 2
+    target2Label :=
+         label.new(
+              x = bar_index,
+              y = target2Visual,
+              text = "T2",
+              style = label.style_label_left,
+              color = color.new(color.lime, 0),
+              textcolor = color.black,
+              size = size.tiny)
+
+// ==========================
+// 🟢 SIGNALS
+// ==========================
+buySignal =
+     ta.crossover(
+          premium,
+          entry
+     )
+
+exitSignal =
+     ta.crossunder(
+          premium,
+          entry
+     )
+
+plotshape(
+     buySignal,
+     title = "BUY",
+     location = location.belowbar,
+     color = color.green,
+     style = shape.labelup,
+     text = "BUY")
+
+plotshape(
+     exitSignal,
+     title = "EXIT",
+     location = location.abovebar,
+     color = color.red,
+     style = shape.labeldown,
+     text = "EXIT")
+
+// ==========================
+// 🎨 BACKGROUND
+// ==========================
+bgcolor(
+     showBG ?
+     (
+          isBullish ?
+          color.new(color.green, 90) :
+          color.new(color.red, 90)
+     ) :
+     na)
+
+// ==========================
+// 🔔 ALERTS
+// ==========================
+alertcondition(
+     buySignal,
+     title = "Buy Signal",
+     message = "Premium crossed ABOVE Entry Line")
+
+alertcondition(
+     exitSignal,
+     title = "Exit Signal",
+     message = "Premium crossed BELOW Entry Line")

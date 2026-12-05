@@ -1,0 +1,424 @@
+//@version=5
+indicator("Merged Nifty Option Visual Compression", overlay=true, precision=2)
+
+//====================================================
+// INPUTS
+//====================================================
+underlyingSymbol =
+     input.symbol(
+          "NSE:NIFTY",
+          "Underlying")
+
+//====================================================
+// VISUAL COMPRESSION SETTINGS
+//====================================================
+
+// Slightly more compression ONLY for IV + TV
+group1Compression =
+     input.float(
+          0.18,
+          "IV/TV Compression",
+          step = 0.01)
+
+// Normal compression for other groups
+group2Compression =
+     input.float(
+          0.35,
+          "CallIV/PutIV Compression",
+          step = 0.01)
+
+group3Compression =
+     input.float(
+          0.35,
+          "Premium Compression",
+          step = 0.01)
+
+//====================================================
+// PANEL OFFSETS
+//====================================================
+group1Offset =
+     input.float(
+          170,
+          "IV/TV Offset")
+
+group2Offset =
+     input.float(
+          20,
+          "CallIV/PutIV Offset")
+
+group3Offset =
+     input.float(
+          -105,
+          "Premium Offset")
+
+labelSpacing =
+     input.float(
+          6,
+          "Label Separation")
+
+labelShiftRight =
+     input.int(
+          2,
+          "Label Shift Right")
+
+//====================================================
+// PREMIUM SETTINGS
+//====================================================
+mode =
+     input.string(
+          "Normalized",
+          options = ["Raw", "Normalized", "Scaled"],
+          title = "Premium Display Mode")
+
+length =
+     input.int(
+          20,
+          "Entry Premium Length")
+
+scaleFactor =
+     input.float(
+          10.0,
+          "Scale Multiplier")
+
+//====================================================
+// LIVE SPOT
+//====================================================
+spot =
+     request.security(
+          underlyingSymbol,
+          timeframe.period,
+          close)
+
+//====================================================
+// STRIKE EXTRACTION
+//====================================================
+sym = syminfo.ticker
+
+string num = ""
+
+float strike = na
+
+for i = 0 to str.length(sym) - 1
+
+    ch =
+         str.substring(
+              sym,
+              i,
+              i + 1)
+
+    d =
+         str.tonumber(ch)
+
+    if not na(d)
+
+        num += ch
+
+    else
+
+        if str.length(num) >= 4
+            strike := str.tonumber(num)
+
+        num := ""
+
+if str.length(num) >= 4
+    strike := str.tonumber(num)
+
+strike :=
+     na(strike) ?
+     0 :
+     strike
+
+//====================================================
+// OPTION TYPE DETECTION
+//====================================================
+isCall =
+     str.contains(
+          str.upper(sym),
+          "C")
+
+isPut =
+     str.contains(
+          str.upper(sym),
+          "P")
+
+//====================================================
+// BASE PREMIUM
+//====================================================
+premium_raw = close
+
+//====================================================
+// IV + TV
+//====================================================
+intrinsic =
+     math.abs(
+          spot - strike)
+
+time_value =
+     premium_raw - intrinsic
+
+//====================================================
+// GROUP 1 → IV + TV
+//====================================================
+intrinsicVisual =
+     (intrinsic * group1Compression)
+     + group1Offset
+
+timeValueVisual =
+     (time_value * group1Compression)
+     + group1Offset
+
+plot(
+     intrinsicVisual,
+     title = "IV",
+     color = color.blue,
+     linewidth = 2)
+
+plot(
+     timeValueVisual,
+     title = "TV",
+     color = color.red,
+     linewidth = 2)
+
+//====================================================
+// GROUP 1 LABELS
+//====================================================
+var label iv_label = na
+var label tv_label = na
+
+if barstate.islast
+
+    label.delete(iv_label)
+    label.delete(tv_label)
+
+    iv_label :=
+         label.new(
+              x = bar_index + labelShiftRight,
+              y = intrinsicVisual + labelSpacing,
+              text =
+                   "IV: " +
+                   str.tostring(intrinsic, "#.##"),
+              style = label.style_label_left,
+              color = color.blue,
+              textcolor = color.white,
+              size = size.tiny)
+
+    tv_label :=
+         label.new(
+              x = bar_index + labelShiftRight,
+              y = timeValueVisual - labelSpacing,
+              text =
+                   "TV: " +
+                   str.tostring(time_value, "#.##"),
+              style = label.style_label_left,
+              color = color.red,
+              textcolor = color.white,
+              size = size.tiny)
+
+//====================================================
+// CALL IV / PUT IV
+//====================================================
+callIntrinsic =
+     math.max(
+          spot - strike,
+          0)
+
+putIntrinsic =
+     math.max(
+          strike - spot,
+          0)
+
+//====================================================
+// GROUP 2 → CALL IV / PUT IV
+//====================================================
+callIVVisual =
+     (callIntrinsic * group2Compression)
+     + group2Offset
+
+putIVVisual =
+     (putIntrinsic * group2Compression)
+     + group2Offset
+
+plot(
+     callIVVisual,
+     title = "CALL IV",
+     color = color.green,
+     linewidth = 2)
+
+plot(
+     putIVVisual,
+     title = "PUT IV",
+     color = color.purple,
+     linewidth = 2)
+
+//====================================================
+// GROUP 2 LABELS
+//====================================================
+var label callIVLabel = na
+var label putIVLabel  = na
+
+if barstate.islast
+
+    label.delete(callIVLabel)
+    label.delete(putIVLabel)
+
+    callIVLabel :=
+         label.new(
+              x = bar_index + labelShiftRight,
+              y = callIVVisual + labelSpacing,
+              text =
+                   "CallIV: " +
+                   str.tostring(callIntrinsic, "#.##"),
+              style = label.style_label_left,
+              color = color.green,
+              textcolor = color.white,
+              size = size.small)
+
+    putIVLabel :=
+         label.new(
+              x = bar_index + labelShiftRight,
+              y = putIVVisual - labelSpacing,
+              text =
+                   "PutIV: " +
+                   str.tostring(putIntrinsic, "#.##"),
+              style = label.style_label_left,
+              color = color.purple,
+              textcolor = color.white,
+              size = size.small)
+
+//====================================================
+// PREMIUM NORMALIZATION
+//====================================================
+lowestVal =
+     ta.lowest(
+          premium_raw,
+          length)
+
+highestVal =
+     ta.highest(
+          premium_raw,
+          length)
+
+priceRange =
+     math.max(
+          highestVal - lowestVal,
+          0.000001)
+
+premium_norm =
+     (
+          (premium_raw - lowestVal)
+          / priceRange
+     ) * 100
+
+premium_scaled =
+     premium_raw * scaleFactor
+
+premium =
+     mode == "Raw" ?
+     premium_raw :
+
+     mode == "Scaled" ?
+     premium_scaled :
+
+     premium_norm
+
+//====================================================
+// ENTRY
+//====================================================
+entry =
+     ta.sma(
+          premium,
+          length)
+
+//====================================================
+// GROUP 3 → PREMIUM + ENTRY ONLY
+//====================================================
+premiumVisual =
+     (premium * group3Compression)
+     + group3Offset
+
+entryVisual =
+     (entry * group3Compression)
+     + group3Offset
+
+plot(
+     premiumVisual,
+     title = "Premium",
+     color = color.white,
+     linewidth = 2)
+
+plot(
+     entryVisual,
+     title = "Entry",
+     color = color.yellow,
+     linewidth = 2)
+
+//====================================================
+// GROUP 3 LABELS
+//====================================================
+var label premiumLabel = na
+var label entryLabel   = na
+
+if barstate.islast
+
+    label.delete(premiumLabel)
+    label.delete(entryLabel)
+
+    premiumLabel :=
+         label.new(
+              x = bar_index + labelShiftRight,
+              y = premiumVisual + 5,
+              text = "Premium",
+              style = label.style_label_left,
+              color = color.white,
+              textcolor = color.black,
+              size = size.tiny)
+
+    entryLabel :=
+         label.new(
+              x = bar_index + labelShiftRight,
+              y = entryVisual - 5,
+              text = "Entry",
+              style = label.style_label_left,
+              color = color.yellow,
+              textcolor = color.black,
+              size = size.tiny)
+
+//====================================================
+// BUY / EXIT SIGNALS
+//====================================================
+buySignal =
+     ta.crossover(
+          premium,
+          entry)
+
+exitSignal =
+     ta.crossunder(
+          premium,
+          entry)
+
+plotshape(
+     buySignal,
+     title = "BUY",
+     location = location.belowbar,
+     color = color.green,
+     style = shape.labelup,
+     text = "BUY")
+
+plotshape(
+     exitSignal,
+     title = "EXIT",
+     location = location.abovebar,
+     color = color.red,
+     style = shape.labeldown,
+     text = "EXIT")
+
+//====================================================
+// BACKGROUND TREND
+//====================================================
+isBullish =
+     premium > entry
+
+bgcolor(
+     isBullish ?
+     color.new(color.green, 92) :
+     color.new(color.red, 92))

@@ -1,0 +1,788 @@
+//@version=5
+indicator("Smart Nifty Option Indicator DRB - V2 2290 (Compressed)", overlay = true, precision = 2)
+
+// ========= INPUT =========
+underlyingSymbol =
+     input.symbol(
+          "NSE:NIFTY",
+          "Underlying"
+     )
+
+// ===== BUY SETTINGS =====
+show_buy_main =
+     input.bool(
+          true,
+          "Show Original Buy Signal"
+     )
+
+buy_main_color =
+     input.color(
+          color.green,
+          "Original Buy Color"
+     )
+
+show_buy_iv_angle =
+     input.bool(
+          true,
+          "Show IV Angle Buy"
+     )
+
+buy_iv_angle_color =
+     input.color(
+          color.lime,
+          "IV Angle Color"
+     )
+
+show_buy_iv_cross =
+     input.bool(
+          true,
+          "Show IV>TV Buy"
+     )
+
+buy_iv_cross_color =
+     input.color(
+          color.teal,
+          "IV>TV Color"
+     )
+
+iv_angle_threshold =
+     input.float(
+          0.5,
+          "IV Slope Threshold (~45°)"
+     )
+
+// ===================================
+// 🎯 VISUAL COMPRESSION
+// ===================================
+visualCompression =
+     input.float(
+          0.35,
+          "Visual Compression",
+          step = 0.05
+     )
+
+visualOffset =
+     input.float(
+          -40.0,
+          "Visual Offset"
+     )
+
+// ========= LIVE SPOT =========
+spot =
+     request.security(
+          underlyingSymbol,
+          timeframe.period,
+          close
+     )
+
+// ========= SYMBOL =========
+sym = syminfo.ticker
+
+// ========= STRIKE EXTRACTION =========
+string num = ""
+
+float strike = na
+
+for i = 0 to str.length(sym) - 1
+
+    ch =
+         str.substring(
+              sym,
+              i,
+              i + 1
+         )
+
+    d =
+         str.tonumber(ch)
+
+    if not na(d)
+
+        num += ch
+
+    else
+
+        if str.length(num) >= 4
+            strike := str.tonumber(num)
+
+        num := ""
+
+// ========= FINAL STRIKE =========
+if str.length(num) >= 4
+    strike := str.tonumber(num)
+
+strike :=
+     na(strike) ?
+     0 :
+     strike
+
+// ========= PREMIUM =========
+premium = close
+
+// ========= VALUES =========
+intrinsic =
+     math.abs(
+          spot - strike
+     )
+
+time_value =
+     premium - intrinsic
+
+// ===================================
+// 🎨 VISUAL COMPRESSION
+// ===================================
+intrinsicVisual =
+     (intrinsic * visualCompression)
+     + visualOffset
+
+timeValueVisual =
+     (time_value * visualCompression)
+     + visualOffset
+
+// ========= PLOTS =========
+plot(
+     intrinsicVisual,
+     title = "Intrinsic Value",
+     color = color.rgb(76, 111, 175),
+     linewidth = 2)
+
+plot(
+     timeValueVisual,
+     title = "Time Value",
+     color = color.rgb(176, 39, 41),
+     linewidth = 2)
+
+// ========= LABELS =========
+var label iv_label = na
+
+var label tv_label = na
+
+if barstate.islast
+
+    label.delete(iv_label)
+
+    label.delete(tv_label)
+
+    // ========= IV LABEL =========
+    iv_label := label.new(x = bar_index,y = intrinsicVisual,text = "IV: " + str.tostring(intrinsic,"#.##"),
+              style = label.style_label_left,
+              color = color.rgb(76, 94, 175),
+              textcolor = color.white,
+              size = size.tiny)
+
+    // ========= TV LABEL =========
+    tv_label :=label.new(x = bar_index,y = timeValueVisual,text = "TV: " + str.tostring(time_value, "#.##"
+                   ),
+              style = label.style_label_left,
+              color = color.rgb(176, 39, 44),
+              textcolor = color.white,
+              size = size.tiny)
+// ========= CONDITIONS =========
+green_candle = close > open
+
+// ---------- ORIGINAL ----------
+tv_cross = ta.crossover(time_value, intrinsic)
+tv_rising = time_value > time_value[1]
+
+buy_main = tv_cross and tv_rising and green_candle
+
+if show_buy_main and buy_main
+    label.new(bar_index, low, "Buy",
+         style=label.style_label_up,
+         color=buy_main_color,
+         textcolor=color.white,
+         size=size.tiny)
+
+// ---------- IV ANGLE ----------
+iv_slope = intrinsic - intrinsic[1]
+iv_strong_rise = ta.crossover(iv_slope, iv_angle_threshold)
+
+buy_iv_angle = iv_strong_rise and green_candle
+
+if show_buy_iv_angle and buy_iv_angle
+    label.new(bar_index, low, "Buy",
+         style=label.style_label_up,
+         color=buy_iv_angle_color,
+         textcolor=color.white,
+         size=size.tiny)
+
+// ---------- IV > TV ----------
+iv_cross_tv = ta.crossover(intrinsic, time_value)
+
+var bool wait_for_green = false
+
+if iv_cross_tv
+    wait_for_green := true
+
+buy_iv_cross = (iv_cross_tv and green_candle) or (wait_for_green and green_candle)
+
+if buy_iv_cross
+    wait_for_green := false
+
+if show_buy_iv_cross and buy_iv_cross
+    label.new(bar_index, low, "Buy",
+         style=label.style_label_up,
+         color=buy_iv_cross_color,
+         textcolor=color.white,
+         size=size.tiny)
+
+// ========= CANDLE COLOR =========
+var bool paint_wait = false
+
+if iv_cross_tv
+    paint_wait := true
+
+paint_condition = (iv_cross_tv and green_candle) or (paint_wait and green_candle)
+
+if paint_condition
+    paint_wait := false
+
+barcolor(paint_condition ? color.lime : na)
+
+// =====================================================
+// ✅ DASHBOARD (NEW)
+// =====================================================
+
+// Table creation
+var table dash = table.new(position.top_right, 2, 9, border_width=1)
+// Conditions
+spot_up = spot > spot[1]
+iv_above_tv = intrinsic > time_value
+
+// Colors
+spot_color = spot_up ? color.green : color.red
+strike_color = color.blue
+iv_color = iv_above_tv ? color.green : color.red
+
+// =====================================================
+// 📊 VOLUME + DELTA + ADX
+// =====================================================
+
+// --- Buy / Sell Volume Approximation
+buyVol  = close > open ? volume : 0
+sellVol = close < open ? volume : 0
+
+// --- Delta
+deltaVol = buyVol - sellVol
+
+// --- Cumulative Delta
+var float cumDelta = 0
+cumDelta += deltaVol
+
+// --- Dominance
+dominant = buyVol > sellVol ? "Buyers" : sellVol > buyVol ? "Sellers" : "Neutral"
+domColor = buyVol > sellVol ? color.green : sellVol > buyVol ? color.red : color.gray
+
+// =====================================================
+// 🔧 FIXED ADX (Manual Calculation - Pine v5 Safe)
+// =====================================================
+
+adxLen = 14
+
+// Directional Movement
+upMove   = high - high[1]
+downMove = low[1] - low
+
+plusDM  = (upMove > downMove and upMove > 0) ? upMove : 0
+minusDM = (downMove > upMove and downMove > 0) ? downMove : 0
+
+// True Range
+tr = ta.tr(true)
+
+// Smoothed values
+smPlusDM  = ta.rma(plusDM, adxLen)
+smMinusDM = ta.rma(minusDM, adxLen)
+smTR      = ta.rma(tr, adxLen)
+
+// DI values
+plusDI  = 100 * (smPlusDM / smTR)
+minusDI = 100 * (smMinusDM / smTR)
+
+// DX and ADX
+dx     = 100 * math.abs(plusDI - minusDI) / (plusDI + minusDI)
+adxVal = ta.rma(dx, adxLen)
+
+// Color logic
+adxColor = adxVal >= 24 ? color.green : color.red
+
+// Update table on last bar
+if barstate.islast
+    table.cell(dash, 0, 0, "Spot", text_color=color.white, bgcolor=color.black)
+    table.cell(dash, 1, 0, str.tostring(spot, "#.##"), text_color=color.white, bgcolor=spot_color)
+
+    table.cell(dash, 0, 1, "Strike", text_color=color.white, bgcolor=color.black)
+    table.cell(dash, 1, 1, str.tostring(strike, "#"), text_color=color.white, bgcolor=strike_color)
+
+    table.cell(dash, 0, 2, "IV > TV", text_color=color.white, bgcolor=color.black)
+    table.cell(dash, 1, 2, iv_above_tv ? "Yes" : "No", text_color=color.white, bgcolor=iv_color)
+
+    table.cell(dash, 0, 3, "Buy Vol", text_color=color.white, bgcolor=color.black)
+    table.cell(dash, 1, 3, str.tostring(buyVol, "#"), text_color=color.white, bgcolor=color.green)
+
+    table.cell(dash, 0, 4, "Sell Vol", text_color=color.white, bgcolor=color.black)
+    table.cell(dash, 1, 4, str.tostring(sellVol, "#"), text_color=color.white, bgcolor=color.red)
+
+    table.cell(dash, 0, 5, "Delta", text_color=color.white, bgcolor=color.black)
+    table.cell(dash, 1, 5, str.tostring(deltaVol, "#"), text_color=color.white, bgcolor=deltaVol >= 0 ? color.green : color.red)
+
+    table.cell(dash, 0, 6, "Cum Delta", text_color=color.white, bgcolor=color.black)
+    table.cell(dash, 1, 6, str.tostring(cumDelta, "#"), text_color=color.white, bgcolor=cumDelta >= 0 ? color.green : color.red)
+
+    table.cell(dash, 0, 7, "Dominant", text_color=color.white, bgcolor=color.black)
+    table.cell(dash, 1, 7, dominant, text_color=color.white, bgcolor=domColor)
+
+    table.cell(dash, 0, 8, "ADX", text_color=color.white, bgcolor=color.black)
+    table.cell(dash, 1, 8, str.tostring(adxVal, "#.##"), text_color=color.white, bgcolor=adxColor)
+
+// ----- Inputs -----
+rsiLength = input.int(7, "RSI Length")
+volumeThresholdMultiplier = input.float(2, "Volume Threshold Multiplier")
+
+// ----- Data -----
+rsiValue = ta.rsi(close, rsiLength)
+avgVolume = ta.sma(volume, 20)
+volumeSpike = volume > avgVolume * volumeThresholdMultiplier
+
+// ----- Dummy pivot probability function: replace with your actual pivot analysis
+dummyPivotBullProb() =>
+    // Example logic: bullish if close > open, bearish otherwise
+    close > open ? 0.75 : 0.25
+pivotBullProb = dummyPivotBullProb()
+
+// ----- Momentum-based adjustment -----
+rsiBullishProb = rsiValue > 52 ? 0.7 : 0.3
+
+// ----- Volume-based adjustment -----
+volumeBullishProb = volumeSpike and close > open ? 0.8 : 0.5
+
+// ----- Combine probabilities -----
+combinedBullProb = (pivotBullProb * 0.5) + (rsiBullishProb * 0.3) + (volumeBullishProb * 0.2)
+combinedBullProb := math.min(math.max(combinedBullProb, 0), 1)  // Clamp between 0 and 1
+
+combinedBearProb = 1 - combinedBullProb
+
+// ----- Visualization -----
+bgcolor(color.new(combinedBullProb > 0.5 ? color.green : color.red, 90))
+
+// Create a label showing probabilities on current candle, slightly right offset
+var label probLabel = na
+if not na(probLabel)
+    label.delete(probLabel)
+
+labelText = 'Bullish Prob: ' + str.tostring(combinedBullProb * 100, '#.##') + '%\n' + 'Bearish Prob: ' + str.tostring(combinedBearProb * 100, '#.##') + '%'
+
+probLabel := label.new(bar_index + 1,high,labelText,xloc.bar_index,yloc.price,combinedBullProb > 0.5 ? color.new(color.green, 80) : color.new(color.red, 80),label.style_label_upper_left,color.white,size.tiny)
+
+
+//------------------------------------------------------------------------------
+//Settings
+//-----------------------------------------------------------------------------{
+length = input(14, 'Pivot Lookback')
+
+area = input.string('Wick Extremity', 'Swing Area', options = ['Wick Extremity', 'Full Range'])
+
+intraPrecision = input(false, 'Intrabar Precision', inline = 'intrabar')
+intrabarTf = input.timeframe('1', ''              , inline = 'intrabar')
+
+filterOptions = input.string('Count', 'Filter Areas By', options = ['Count', 'Volume'], inline = 'filter')
+filterValue   = input.float(0, ''                                            , inline = 'filter')
+
+//Style
+showTop      = input(true, 'Swing High'              , inline = 'top', group = 'Style')
+topCss       = input(color.red, ''                   , inline = 'top', group = 'Style')
+topAreaCss   = input(color.new(color.red, 50), 'Area', inline = 'top', group = 'Style')
+
+showBtm      = input(true, 'Swing Low'                , inline = 'btm', group = 'Style')
+btmCss       = input(color.teal, ''                   , inline = 'btm', group = 'Style')
+btmAreaCss   = input(color.new(color.teal, 50), 'Area', inline = 'btm', group = 'Style')
+
+labelSize = input.string('Tiny', 'Labels Size', options = ['Tiny', 'Small', 'Normal'], group = 'Style')
+
+//-----------------------------------------------------------------------------}
+//Functions
+//-----------------------------------------------------------------------------{
+n = bar_index
+
+get_data()=> [high, low, volume]
+
+[h, l, v] = request.security_lower_tf(syminfo.tickerid, intrabarTf, get_data())
+
+get_counts(condition, top, btm)=>
+    var count = 0
+    var vol = 0.
+
+    if condition
+        count := 0
+        vol := 0.
+    else
+        if intraPrecision
+            if n > length
+                if array.size(v[length]) > 0
+                    for [index, element] in v[length]
+                        vol += array.get(l[length], index) < top and array.get(h[length], index) > btm ? element : 0
+        else
+            vol += low[length] < top and high[length] > btm ? volume[length] : 0
+        
+        count += low[length] < top and high[length] > btm ? 1 : 0
+
+    [count, vol]
+
+set_label(count, vol, x, y, css, lbl_style)=>
+    var label lbl = na
+    var label_size = switch labelSize
+        'Tiny' => size.tiny
+        'Small' => size.small
+        'Normal' => size.normal
+
+    target = switch filterOptions
+        'Count'  => count
+        'Volume' => vol
+
+    if ta.crossover(target, filterValue)
+        lbl := label.new(x, y, str.tostring(vol, format.volume)
+          , style = lbl_style
+          , size = label_size
+          , color = #00000000
+          , textcolor = css)
+
+    if target > filterValue
+        label.set_text(lbl, str.tostring(vol, format.volume))
+
+set_level(condition, crossed, value, count, vol, css)=>
+    var line lvl = na
+
+    target = switch filterOptions
+        'Count'  => count
+        'Volume' => vol
+
+    if condition
+        if target[1] < filterValue[1]
+            line.delete(lvl[1])
+        else if not crossed[1]
+            line.set_x2(lvl, n - length)
+
+        lvl := line.new(n - length, value, n, value
+          , color = na)
+
+    if not crossed[1]
+        line.set_x2(lvl, n+3)
+    
+    if crossed and not crossed[1]
+        line.set_x2(lvl, n)
+        line.set_style(lvl, line.style_dashed)
+
+    if target > filterValue
+        line.set_color(lvl, css)
+
+set_zone(condition, x, top, btm, count, vol, css)=>
+    var box bx = na
+
+    target = switch filterOptions
+        'Count'  => count
+        'Volume' => vol
+
+    if ta.crossover(target, filterValue)
+        bx := box.new(x, top, x + count, btm
+          , border_color = na
+          , bgcolor = css)
+    
+    if target > filterValue
+        box.set_right(bx, x + count)
+
+//-----------------------------------------------------------------------------}
+//Global variables
+//-----------------------------------------------------------------------------{
+//Pivot high
+var float ph_top = na
+var float ph_btm = na
+var bool  ph_crossed = na
+var       ph_x1 = 0
+var box   ph_bx = box.new(na,na,na,na
+  , bgcolor = color.new(topAreaCss, 80)
+  , border_color = na)
+
+//Pivot low
+var float pl_top = na
+var float pl_btm = na
+var bool  pl_crossed = na
+var       pl_x1 = 0
+var box   pl_bx = box.new(na,na,na,na
+  , bgcolor = color.new(btmAreaCss, 80)
+  , border_color = na)
+
+//-----------------------------------------------------------------------------}
+//Display pivot high levels/blocks
+//-----------------------------------------------------------------------------{
+ph = ta.pivothigh(length, length)
+
+//Get ph counts
+[ph_count, ph_vol] = get_counts(ph, ph_top, ph_btm)
+
+//Set ph area and level
+if ph and showTop
+    ph_top := high[length]
+    ph_btm := switch area 
+        'Wick Extremity' => math.max(close[length], open[length])
+        'Full Range' => low[length]
+    
+    ph_x1 := n - length
+    ph_crossed := false
+
+    box.set_lefttop(ph_bx, ph_x1, ph_top)
+    box.set_rightbottom(ph_bx, ph_x1, ph_btm)
+else
+    ph_crossed := close > ph_top ? true : ph_crossed
+    
+    if ph_crossed
+        box.set_right(ph_bx, ph_x1)
+    else
+        box.set_right(ph_bx, n+3)
+
+if showTop
+    //Set ph zone
+    set_zone(ph, ph_x1, ph_top, ph_btm, ph_count, ph_vol, topAreaCss)
+
+    //Set ph level
+    set_level(ph, ph_crossed, ph_top, ph_count, ph_vol, topCss)
+
+    //Set ph label
+    set_label(ph_count, ph_vol, ph_x1, ph_top, topCss, label.style_label_down)
+
+//-----------------------------------------------------------------------------}
+//Display pivot low levels/blocks
+//-----------------------------------------------------------------------------{
+pl = ta.pivotlow(length, length)
+
+//Get pl counts
+[pl_count, pl_vol] = get_counts(pl, pl_top, pl_btm)
+
+//Set pl area and level
+if pl and showBtm
+    pl_top := switch area 
+        'Wick Extremity' => math.min(close[length], open[length])
+        'Full Range' => high[length] 
+    pl_btm := low[length]
+    
+    pl_x1 := n - length
+    pl_crossed := false
+    
+    box.set_lefttop(pl_bx, pl_x1, pl_top)
+    box.set_rightbottom(pl_bx, pl_x1, pl_btm)
+else
+    pl_crossed := close < pl_btm ? true : pl_crossed
+
+    if pl_crossed
+        box.set_right(pl_bx, pl_x1)
+    else
+        box.set_right(pl_bx, n+3)
+
+if showBtm
+    //Set pl zone
+    set_zone(pl, pl_x1, pl_top, pl_btm, pl_count, pl_vol, btmAreaCss)
+    
+    //Set pl level
+    set_level(pl, pl_crossed, pl_btm, pl_count, pl_vol, btmCss)
+
+    //Set pl labels
+    set_label(pl_count, pl_vol, pl_x1, pl_btm, btmCss, label.style_label_up)
+
+//-----------------------------------------------------------------------------}
+
+//@version=5
+//indicator("Pre-Open + Colored VWAP + Follow Through Signals", overlay=true)
+
+/// === INPUT === ///
+preOpenManual = input.float(defval=25000, title="Pre-Open Price", step=0.01)
+
+/// === PRE-OPEN LEVEL === ///
+float dailyPreOpen = preOpenManual
+plot(dailyPreOpen, title="Pre-Open Level", color=color.orange, linewidth=2)
+
+/// === VWAP === ///
+vwap_value = ta.vwap(close)
+
+vwapUp   = vwap_value > vwap_value[1]
+vwapDown = vwap_value < vwap_value[1]
+
+vwapColor = vwapUp ? color.lime : color.red
+
+plot(vwap_value, title="VWAP", color=vwapColor, linewidth=2)
+
+/// === CANDLE TYPES === ///
+greenCandle = close > open
+redCandle   = close < open
+
+/// === STEP 1: CROSS ABOVE VWAP WITH GREEN CANDLE === ///
+crossUpVWAP = ta.crossover(close, vwap_value) and greenCandle
+
+/// === STEP 2: FOLLOW-THROUGH GREEN CANDLE === ///
+followThrough = greenCandle and greenCandle[1] and crossUpVWAP[1]
+
+/// === BUY SIGNAL ON FOLLOW-THROUGH BAR === ///
+plotshape(followThrough,
+     title="BUY",
+     location=location.belowbar,
+     color=color.lime,
+     style=shape.labelup,
+     size=size.tiny,
+     text="BUY",
+     textcolor=color.black)
+
+/// === OPTIONAL SELL (mirror logic) === ///
+crossDownVWAP = ta.crossunder(close, vwap_value) and redCandle
+followThroughSell = redCandle and redCandle[1] and crossDownVWAP[1]
+
+plotshape(followThroughSell,
+     title="SELL",
+     location=location.abovebar,
+     color=color.red,
+     style=shape.labeldown,
+     size=size.tiny,
+     text="SELL",
+     textcolor=color.white)
+
+/// === DEBUG LABEL === ///
+var label debugLabel = na
+if barstate.islast
+    label.delete(debugLabel)
+    debugLabel := label.new(bar_index, dailyPreOpen,
+         "PreOpen: " + str.tostring(dailyPreOpen),
+         color=color.orange, textcolor=color.white)
+
+
+//====================================================
+// INPUTS
+//====================================================
+len = input.int(9, minval=1, title="RSI Length")
+src = input.source(close, "Source")
+
+//====================================================
+// RSI CALCULATION
+//====================================================
+_rsi = ta.rsi(src, len)
+
+wma_21 = ta.wma(_rsi, 21)   // RED LINE
+ema_3  = ta.ema(_rsi, 3)    // GREEN LINE
+
+//====================================================
+// CONDITIONS
+//====================================================
+
+// Green line crosses above red line
+crossUp = ta.crossover(ema_3, wma_21)
+
+// Green line sloping upward
+greenSlopeUp = ema_3 > ema_3[1]
+
+// Red line sloping upward
+redSlopeUp = wma_21 > wma_21[1]
+
+// Both above RSI 50
+above50 =
+     ema_3 > 50 and
+     wma_21 > 50
+
+//====================================================
+// SIGNAL CONDITIONS
+//====================================================
+
+// Yellow Candle:
+// Immediately after crossover and green slope up
+yellowSignal =
+     crossUp and
+     greenSlopeUp
+
+// Fluorescent Green Candle:
+// Green line above red line
+// Both sloping upward
+// Both above RSI 50
+greenSignal =
+     ema_3 > wma_21 and
+     greenSlopeUp and
+     redSlopeUp and
+     above50
+
+//====================================================
+// CANDLE COLORS
+//====================================================
+fluorescentGreen = color.rgb(57, 255, 20)
+
+barcolor(
+     yellowSignal ? color.yellow :
+     greenSignal ? fluorescentGreen :
+     na)
+
+//@version=6
+//indicator("Daily Mid Line", overlay=true)
+
+// ── Inputs ──────────────────────────────────────────────────────────
+lineColor = input.color(color.new(color.orange, 0), "Line color")
+lineWidth = input.int(1, "Line width", minval=1, maxval=4)
+showLabel = input.bool(true, "Show label on last bar")
+
+// ── Use time("D") to track the exchange trading day ─────────────────
+// time("D") returns the timestamp of the daily bar the current bar
+// belongs to — this respects the exchange session, not the clock.
+currentDayTime = time("D")
+isNewDay = ta.change(currentDayTime) != 0
+
+// ── Accumulate today's high/low within the exchange session ──────────
+var float dayHigh = na
+var float dayLow  = na
+var int   dayID   = na
+
+if isNewDay or na(dayID)
+    dayHigh := high
+    dayLow  := low
+    dayID   := int(currentDayTime)
+else
+    dayHigh := math.max(dayHigh, high)
+    dayLow  := math.min(dayLow,  low)
+
+midpoint = (dayHigh + dayLow) / 2
+
+// ── Only draw on bars belonging to the current trading day ──────────
+onCurrentDay = int(currentDayTime) == dayID
+
+// ── Dotted midline via circles ───────────────────────────────────────
+plot(onCurrentDay ? midpoint : na,
+     color     = lineColor,
+     linewidth = lineWidth,
+     style     = plot.style_circles,
+     title     = "Day Mid")
+
+// ── Price label on the rightmost bar ────────────────────────────────
+if showLabel and barstate.islast and onCurrentDay
+    label.new(bar_index, midpoint,
+         text      = "Mid " + str.tostring(midpoint, format.mintick),
+         style     = label.style_label_left,
+         color     = lineColor,
+         textcolor = color.white,
+         size      = size.small)
+
+
+// === INPUT PARAMETERS ===
+lookback = input.int(50, "Lookback Period", minval=5, maxval=500)
+zoneWidth = input.float(0.1, "Zone Width %", minval=0.1, maxval=5.0, step=0.1) / 100
+
+// === CALCULATIONS ===
+// Calculate midpoint
+highLevel = ta.highest(high, lookback)
+lowLevel = ta.lowest(low, lookback)
+//midpoint = (highLevel + lowLevel) / 2
+
+// Calculate zone boundaries
+upperZone = midpoint * (1 + zoneWidth)
+lowerZone = midpoint * (1 - zoneWidth)
+
+// === SIGNAL GENERATION ===
+// Buy when price crosses above upper zone
+buySignals = ta.crossover(close, upperZone)
+
+// Sell when price crosses below lower zone  
+sellSignals = ta.crossunder(close, lowerZone)
+
+plotshape(buySignals, "Buy", style=shape.triangleup,location=location.belowbar,color=color.new(#00FF00, 0),textcolor=color.white,size=size.tiny,text="▲",offset=-1)
+
+// Sell signals - Vibrant red  
+plotshape(sellSignals, "Sell", style=shape.triangledown,location=location.abovebar,color=color.new(#FF0000, 0),textcolor=color.white,size=size.tiny,text="▼",offset=1)
+
