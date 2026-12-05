@@ -7,7 +7,7 @@ import { num, pnlCls, rs, signed } from "../format.js";
 export const IND_DEFAULTS = {
   tf: 5, mode: "Normalized", length: 20, scale: 10, t1Mult: 1.2, t2Mult: 1.5, signalVersion: "filtered",
   ivFormula: "trader", ivAngle: 0.5, probRsiLen: 7, volMult: 2, adxLen: 14, pivotLen: 14, rsi2Len: 9,
-  midZonePct: 0.1, preOpen: "", advanced: true, advRsiLen: 7,
+  midZonePct: 0.1, preOpen: "", advanced: true, advRsiLen: 7, slPoints: 10,
 };
 // Defaults follow the trader's email of 13 May 2026: set 1 IV/TV, set 2 Call IV/Put IV, set 3 Premium/Entry; no T1/T2 lines.
 const VIEW_DEFAULTS = { ivtv: true, callput: true, itm: false, targets: false, allSignals: false, candles: "ivtv", shade: false };
@@ -15,12 +15,13 @@ const STORE = "drb-watch-v2";
 
 // The scripts' neon candle paints, toned for a light screen (same meaning, readable on white).
 const PAINT = { "#00e676": "#1d5fbf", "#ffeb3b": "#a16207", "#39ff14": "#247b50", "#9c27b0": "#7b1fa2", "#ff9800": "#a16207" };
-const MAIN_SIGNALS = new Set(["BUY", "SELL", "EXIT", "T1", "CALL>PUT", "PUT>CALL", "STRONG CALL", "STRONG PUT"]);
+const MAIN_SIGNALS = new Set(["BUY", "SELL", "EXIT", "T1", "SL", "CALL>PUT", "PUT>CALL", "STRONG CALL", "STRONG PUT"]);
 const WHY = {
   BUY: "premium crossed above entry, Call IV above Put IV",
   SELL: "premium crossed below entry, Put IV above Call IV",
   EXIT: "premium crossed below entry",
   T1: "premium reached Target 1",
+  SL: "stop-loss: fell 10 points under the BUY price",
 };
 
 const hhmm = (t) => new Date(t * 1000).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false });
@@ -86,7 +87,7 @@ export default function WatchPage({ ctx }) {
   const name = `${chain.symbol} ${strike} ${optShown}`;
 
   // the finding: the latest signal on the contract shown
-  const sigs = (shown?.markers || []).filter((m) => ["BUY", "SELL", "EXIT"].includes(m.type) || (m.type === "T1" && m.first));
+  const sigs = (shown?.markers || []).filter((m) => ["BUY", "SELL", "EXIT", "SL"].includes(m.type) || (m.type === "T1" && m.first));
   const last = sigs.at(-1);
   const finding = !shown ? "Loading signals…" : last
     ? `Last signal: ${last.type} at ${hhmm(last.t)}, ${WHY[last.type] || ""}.`
@@ -126,6 +127,29 @@ export default function WatchPage({ ctx }) {
       toast("ok", `You'll be alerted on BUY, SELL and T1 for ${chain.symbol} ${strike} CE and PE.`);
     } catch (e) { toast("err", e.message); }
   };
+  // Algo (paper): the same signal rule, but it also buys on BUY and sells on SELL / stop-loss
+  const algo = rules.find((a) => a.kind === "INDICATOR_SIGNAL" && a.params?.autoTrade);
+  const startAlgo = async () => {
+    if (!confirm(`Start the paper algo on ${chain.symbol} ${strike} ${pick.optType} (${p.tf} min)?
+
+On every BUY signal it buys 1 lot (paper money). It exits on a ${p.slPoints || 10}-point stop-loss or the SELL signal. Results build up in Account → Funds and performance.`)) return;
+    try {
+      const inputs = Object.fromEntries(Object.entries(p).filter(([, v]) => v !== "" && v != null));
+      await api("/alerts", { method: "POST", body: { kind: "INDICATOR_SIGNAL", label: `Algo (paper): ${chain.symbol} ${strike} ${pick.optType}, ${p.tf} min`,
+        params: { symbol: chain.symbol, expiry: chain.expiry, strike, optType: pick.optType, tf: p.tf, length: p.length, watch: "selected", inputs, autoTrade: true, algoLots: 1 } } });
+      // the order stop-loss follows the chart's stop-loss input (locked while the kill switch / cool-off is on)
+      await api("/settings", { method: "PUT", body: { risk: { auto_stop_loss_points: Number(p.slPoints || 10) } } }).catch(() => {});
+      toast("ok", `Algo started on ${chain.symbol} ${strike} ${pick.optType}. It trades in paper money only.`);
+      const r = await api("/alerts"); setRules(r.alerts.filter((a) => a.active));
+    } catch (e) { toast("err", e.message); }
+  };
+  const stopAlgo = async () => {
+    try {
+      await api(`/alerts/${algo.id}`, { method: "DELETE" });
+      toast("ok", "Algo stopped. Any open algo position stays open with its stop-loss; close it from Orders.");
+      const r = await api("/alerts"); setRules(r.alerts.filter((a) => a.active));
+    } catch (e) { toast("err", e.message); }
+  };
   const setNum = (k) => (e) => setP({ ...p, [k]: e.target.value === "" ? "" : Number(e.target.value) });
 
   return (
@@ -137,6 +161,9 @@ export default function WatchPage({ ctx }) {
         </div>
         <div className="actions">
           <button className="btn" onClick={addAlert}>Alert me on signals</button>
+          {algo
+            ? <button className="btn danger" onClick={stopAlgo} title={algo.label}>Stop algo</button>
+            : <button className="btn" onClick={startAlgo}>Start algo (paper)</button>}
           <button className="btn buy" onClick={() => ticket("BUY")}>Buy</button>
           <button className="btn sell" onClick={() => ticket("SELL")}>Sell</button>
         </div>
@@ -233,7 +260,7 @@ export default function WatchPage({ ctx }) {
                       <option value="trader">|Spot − Strike| (script)</option><option value="perSide">Per side</option></select></div>
                   <div className="field"><label>Premium mode</label>
                     <select value={p.mode} onChange={(e) => setP({ ...p, mode: e.target.value })}>{["Normalized", "Raw", "Scaled"].map((x) => <option key={x}>{x}</option>)}</select></div>
-                  {[["length", "Entry length"], ["t1Mult", "Target 1 ×"], ["t2Mult", "Target 2 ×"], ["scale", "Scale ×"], ["ivAngle", "IV slope threshold"],
+                  {[["slPoints", "Stop-loss (points)"], ["length", "Entry length"], ["t1Mult", "Target 1 ×"], ["t2Mult", "Target 2 ×"], ["scale", "Scale ×"], ["ivAngle", "IV slope threshold"],
                     ["adxLen", "ADX length"], ["advRsiLen", "RSI length"], ["pivotLen", "Pivot lookback"], ["midZonePct", "Mid zone %"], ["preOpen", "Pre-open level"]].map(([k, l]) => (
                     <div key={k} className="field"><label>{l}</label><input type="number" step="any" value={p[k]} onChange={setNum(k)} /></div>))}
                 </div>
@@ -255,8 +282,53 @@ export default function WatchPage({ ctx }) {
             <div><div className="l">Cross strength</div><div className="v" style={{ fontSize: 16 }}>Call {d.callScore ?? "—"}/6 · Put {d.putScore ?? "—"}/6</div>
               <div className="s">ADX {num(d.adx, 1)} · RSI {num(d.rsi, 1)}</div></div>
           </div>
+          <StrategyTest st={shown?.strategy} name={`${strike} ${optShown}`} tf={p.tf} />
         </section>
       </div>
+    </div>
+  );
+}
+
+// The trader's strategy replayed over the bars on the chart: BUY in, stop-loss or SELL out.
+function StrategyTest({ st, name, tf }) {
+  const [open, setOpen] = useState(false);
+  if (!st) return null;
+  const has = st.trades > 0;
+  const pct = (v) => (v == null ? "—" : (v > 0 ? "+" : "") + num(v, 2) + "%");
+  const hm = (iso) => (iso ? iso.slice(11, 16) : "—");
+  return (
+    <div style={{ borderTop: "1px solid var(--rule)", padding: "14px 16px" }}>
+      <div className="row wrap" style={{ gap: 8, alignItems: "baseline" }}>
+        <h3 style={{ margin: 0 }}>Strategy test on this chart</h3>
+        <span className="small muted">
+          {name} · {tf} min · BUY signal in, out at {num(st.slPoints, 1)}-point stop-loss or SELL · 1 lot ({st.lot}) · on {rs(st.capitalPaise, 0)}
+        </span>
+      </div>
+      {!has ? (
+        <div className="small muted" style={{ marginTop: 8 }}>No BUY signal on these {st.bars} bars, so no trades to measure yet.</div>
+      ) : (
+        <>
+          <div className="strip" style={{ gridTemplateColumns: "repeat(6, minmax(0,1fr))", marginTop: 10 }}>
+            <div><div className="l">Trades</div><div className="v">{st.trades}</div><div className="s">{st.wins} won · {st.losses} lost</div></div>
+            <div><div className="l">Winning %</div><div className={"v " + (st.isGood ? "green" : "red")}>{st.winRate}%</div>
+              <div className="s">{st.isGood ? "above" : "below"} the {st.goodWinRate}% mark</div></div>
+            <div><div className="l">Net result</div><div className={"v " + pnlCls(st.netPnlPaise)}>{signed(st.netPnlPaise)}</div><div className="s">{pct(st.netPct)} · after {rs(st.chargesPaise, 0)} charges</div></div>
+            <div><div className="l">Max drawdown</div><div className={"v " + (st.maxDrawdownPaise ? "red" : "muted")}>{st.maxDrawdownPaise ? rs(st.maxDrawdownPaise, 0) : "—"}</div><div className="s">{st.maxDrawdownPaise ? pct(st.maxDrawdownPct) : "no fall from a peak"}</div></div>
+            <div><div className="l">Avg invested</div><div className="v">{rs(st.avgInvestedPaise, 0)}</div><div className="s">entry price × {st.lot}</div></div>
+            <div><div className="l">Period</div><div className="v" style={{ fontSize: 15 }}>{st.periodFrom === st.periodTo ? st.periodFrom : `${st.periodFrom} to ${st.periodTo}`}</div><div className="s">{st.tradingDays} day{st.tradingDays === 1 ? "" : "s"} of bars</div></div>
+          </div>
+          <button className="btn sm ghost" style={{ marginTop: 8 }} onClick={() => setOpen(!open)}>{open ? "Hide" : "Show"} the {st.trades} trades</button>
+          {open && (
+            <div className="table-wrap" style={{ maxHeight: 300, marginTop: 6 }}>
+              <table><thead><tr><th className="l">In</th><th className="l">Out</th><th>Entry</th><th>Exit</th><th className="l">Why out</th><th>Invested</th><th>Points</th><th>P&amp;L</th><th>Return</th></tr></thead>
+                <tbody>{st.closed.map((c, i) => (
+                  <tr key={i}><td className="l">{hm(c.entryTs)}</td><td className="l">{hm(c.ts)}</td><td>{rs(c.entryPaise)}</td><td>{rs(c.exitPaise)}</td>
+                    <td className={"l " + (c.exitReason === "Stop-loss" ? "red" : "")}>{c.exitReason}</td><td>{rs(c.investedPaise, 0)}</td>
+                    <td className={pnlCls(c.points)}>{c.points > 0 ? "+" : ""}{num(c.points, 2)}</td>
+                    <td className={pnlCls(c.pnlPaise)}>{signed(c.pnlPaise)}</td><td className={pnlCls(c.returnPct)}>{pct(c.returnPct)}</td></tr>))}
+                </tbody></table></div>)}
+        </>
+      )}
     </div>
   );
 }

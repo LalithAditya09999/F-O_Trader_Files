@@ -236,6 +236,27 @@ class Engine:
                                 (order["oco_group"], order["id"])):
                 self._cancel_row(sib, "OCO: sibling leg filled", actor="system")
 
+        # A stop-loss leg filled: tell the trader straight away
+        if order["role"] == "SL":
+            parent = self.get_order(order["oco_group"]) if order["oco_group"] else None
+            pts = ""
+            if parent and parent["avg_paise"]:
+                d = (order["avg_paise"] - parent["avg_paise"]) / 100 * (1 if parent["side"] == "BUY" else -1)
+                loss = d * order["filled_qty"]
+                pts = f" ({d:+.2f} points, {'-' if loss < 0 else '+'}₹{abs(loss):,.0f})"
+            alerts.event("crit", f"STOP-LOSS HIT: exited {_label(order)} at ₹{order['avg_paise'] / 100:.2f}{pts}.")
+
+        # Automatic stop-loss: a BUY entry with no stop of its own gets one N points under its fill
+        sl_pts = float(settings["risk"].get("auto_stop_loss_points") or 0)
+        if (order["role"] == "ENTRY" and order["side"] == "BUY" and not order["stop_loss_paise"]
+                and sl_pts > 0 and order["avg_paise"]):
+            stop = int(round((order["avg_paise"] - sl_pts * 100) / 5) * 5)     # 0.05 tick
+            if stop > 0:
+                db.execute("UPDATE orders SET stop_loss_paise=? WHERE id=?", (stop, order["id"]))
+                order = {**order, "stop_loss_paise": stop}
+                alerts.event("info", f"Stop-loss set for {_label(order)}: exit if it falls to ₹{stop / 100:.2f} "
+                                     f"({sl_pts:g} points under the ₹{order['avg_paise'] / 100:.2f} buy).")
+
         # Bracket: an entry carrying stop-loss / target spawns the protective legs
         if order["role"] == "ENTRY" and (order["stop_loss_paise"] or order["target_paise"]):
             exit_side = "SELL" if order["side"] == "BUY" else "BUY"
@@ -454,7 +475,7 @@ class Engine:
                         self.square_off(why=f"Auto square-off of MIS at {sq}", actor="system", product="MIS")
                     risk.set_day_state(misSquaredOff=db.today_ist())
 
-            alerts.evaluate(self.md, settings, pf)
+            alerts.evaluate(self.md, settings, pf, engine=self)
 
     def reset_paper(self):
         if self.broker().is_live:

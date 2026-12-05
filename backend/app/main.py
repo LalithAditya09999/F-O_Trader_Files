@@ -346,9 +346,24 @@ def get_indicator(request: Request, symbol: str | None = None, expiry: str | Non
     chain = md.get_chain(symbol, expiry, settings)
     strike = strike or chain["atm"]
     try:
-        return indicator.run(md, settings, symbol, chain["expiry"], strike, optType, params, step=chain["step"])
+        res = indicator.run(md, settings, symbol, chain["expiry"], strike, optType, params, step=chain["step"])
     except Exception as e:
         raise HTTPException(502, f"Could not load intraday history: {e}")
+    # The trader's strategy (BUY in, stop-loss / SELL out) replayed over these same bars
+    from . import backtest
+    lot = settings["lot_sizes"].get(symbol, 1)
+    sl = float(params.get("slPoints", indicator.DEFAULTS["slPoints"]))
+    for side in ("selected", "opposite"):
+        r = res.get(side)
+        if not r or not r.get("bars"):
+            continue
+        label = f"{symbol} {strike} {r.get('optType', '')}".strip()
+        tr, ch = backtest.trades(r, lot, sl, settings["charges"], label)
+        perf = reports.performance({"closed": tr}, settings["starting_capital_paise"], ch)
+        perf["closed"] = perf.pop("tradeList")[::-1]
+        perf.update({"lot": lot, "slPoints": sl, "bars": len(r["bars"])})
+        r["strategy"] = perf
+    return res
 
 
 # ── strategy builder ─────────────────────────────────────────────────────────
@@ -492,9 +507,16 @@ def update_journal(jid: int, payload: dict = Body(...)):
 # ── reports & audit ──────────────────────────────────────────────────────────
 
 @app.get("/api/reports/performance")
-def performance():
+def performance(start: str | None = None, end: str | None = None):
+    for v in (start, end):
+        if v and not (len(v) == 10 and v[4] == "-" and v[7] == "-"):
+            raise HTTPException(400, "Dates must be YYYY-MM-DD")
     pf = engine.portfolio()
-    return {**reports.performance(pf), "account": pf["account"], "closed": pf["closed"][-200:][::-1]}
+    charges = {r["d"]: r["c"] for r in db.query(
+        "SELECT substr(ts,1,10) AS d, SUM(charges_paise) AS c FROM trades GROUP BY d")}
+    out = reports.performance(pf, db.get_settings()["starting_capital_paise"], charges, start, end)
+    out["closed"] = out.pop("tradeList")[-300:][::-1]
+    return {**out, "account": pf["account"]}
 
 
 @app.get("/api/reports/trades.csv", response_class=PlainTextResponse)

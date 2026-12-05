@@ -10,6 +10,7 @@ const W = 760, PL = 8, PR = 96, GAP = 8;
 const MARK = {
   BUY: { c: "#1d5fbf", up: true }, EXIT: { c: "#6b6b6b", up: false }, SELL: { c: "#c4242a", up: false },
   T1: { c: "#a16207", up: false, tri: true },
+  SL: { c: "#c4242a", up: false },
   "Buy TV×IV": { c: "#247b50", up: true }, "Buy IV angle": { c: "#247b50", up: true }, "Buy IV>TV": { c: "#247b50", up: true },
   "VWAP BUY": { c: "#3d3d3d", up: true }, "VWAP SELL": { c: "#3d3d3d", up: false },
   "MID ▲": { c: "#6b6b6b", up: true }, "MID ▼": { c: "#6b6b6b", up: false },

@@ -56,6 +56,7 @@ DEFAULT_SETTINGS = {
         "short_margin_pct": 12,                # rough SPAN+exposure estimate on notional
         "require_journal_note": True,          # a reason is required for every new trade
         "require_stop_loss": False,            # entry orders must carry a stop-loss
+        "auto_stop_loss_points": 10,           # every BUY gets a stop this many points under its fill (0 = off)
         "loss_streak_cooloff": 3,              # consecutive losing trades before cool-off
         "cooloff_minutes": 30,
         "enforce_market_hours": True,          # only when the data source is NSE

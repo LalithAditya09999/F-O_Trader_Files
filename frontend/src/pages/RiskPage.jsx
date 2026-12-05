@@ -16,6 +16,7 @@ const FIELDS = [
   ["short_margin_pct", "Short margin estimate (% notional)", "int", "Rough SPAN + exposure estimate used for the margin check."],
   ["require_journal_note", "Require a reason for every trade", "bool", "Forces a written plan before risking money."],
   ["require_stop_loss", "Require a stop-loss on entries", "bool", "Every new position must carry a bracket stop-loss."],
+  ["auto_stop_loss_points", "Automatic stop-loss (points)", "float", "Every buy gets a stop this many points under its fill price; when hit, it exits and alerts you. 0 turns it off."],
   ["loss_streak_cooloff", "Losing streak before cool-off", "int", "0 disables. After this many consecutive losing trades, new trades pause."],
   ["cooloff_minutes", "Cool-off length (minutes)", "int", ""],
   ["enforce_market_hours", "Enforce NSE market hours", "bool", "Blocks orders outside 09:15–15:30 IST when using NSE data."],

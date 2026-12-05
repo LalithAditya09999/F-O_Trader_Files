@@ -29,9 +29,9 @@ def event(level, message, alert_id=None):
 
 
 # Signal names the trader can subscribe to on an INDICATOR_SIGNAL alert
-INDICATOR_SIGNALS = ["BUY", "SELL", "T1", "EXIT", "Buy TV×IV", "Buy IV angle", "Buy IV>TV", "CALL>PUT", "PUT>CALL",
+INDICATOR_SIGNALS = ["BUY", "SELL", "T1", "SL", "EXIT", "Buy TV×IV", "Buy IV angle", "Buy IV>TV", "CALL>PUT", "PUT>CALL",
                      "STRONG CALL", "STRONG PUT", "VWAP BUY", "VWAP SELL", "MID ▲", "MID ▼"]
-DEFAULT_INDICATOR_SIGNALS = ["BUY", "SELL", "T1", "EXIT", "CALL>PUT", "PUT>CALL", "STRONG CALL", "STRONG PUT"]
+DEFAULT_INDICATOR_SIGNALS = ["BUY", "SELL", "T1", "SL", "EXIT", "CALL>PUT", "PUT>CALL", "STRONG CALL", "STRONG PUT"]
 
 
 def seed_defaults():
@@ -116,7 +116,7 @@ def _condition(a, md, pf):
     return None, ""
 
 
-def _indicator_alert(a, md, settings):
+def _indicator_alert(a, md, settings, engine=None):
     """Fire once for each new signal on the last CLOSED bar of the watched contract."""
     from . import indicator
     p = a["params"]
@@ -150,14 +150,49 @@ def _indicator_alert(a, md, settings):
         if hits:
             name = f"{ch['symbol']} {strike} {sel['optType']} ({p.get('tf', 5)}m)"
             last = bars[-2]
+            algo = bool(p.get("autoTrade")) and engine is not None
             event("warn", f"{name}: {', '.join(hits)} · premium ₹{last['c']} · spot {last['spot']}. "
-                          f"Signal only: check the setup before trading.", a["id"])
+                          + ("Algo (paper) is acting on it." if algo else "Signal only: check the setup before trading."), a["id"])
+            if algo:
+                _algo_act(engine, settings, a, ch, expiry, strike, sel["optType"], hits, name)
+
+
+def _algo_act(engine, settings, a, ch, expiry, strike, opt, hits, name):
+    """
+    Paper algo for testing the trader's strategy: BUY signal -> buy (the automatic stop-loss
+    attaches on the fill); SELL / EXIT signal -> close that contract. One position per contract.
+    Never runs on a live broker.
+    """
+    if settings.get("broker") != "paper":
+        event("crit", f"Algo skipped for {name}: it only runs in paper trading.", a["id"])
+        return
+    p = a["params"]
+    pos = next((x for x in engine.portfolio(settings)["positions"]
+                if x["netQty"] and x["symbol"] == ch["symbol"] and x["expiry"] == expiry
+                and int(x["strike"]) == int(strike) and x["optType"] == opt), None)
+    try:
+        if "BUY" in hits and pos is None:
+            lots = max(1, int(p.get("algoLots", 1)))
+            qty = lots * settings["lot_sizes"].get(ch["symbol"], 1)
+            res = engine.place({"symbol": ch["symbol"], "expiry": expiry, "strike": strike, "optType": opt,
+                                "side": "BUY", "qty": qty, "orderType": "MARKET", "product": "MIS",
+                                "strategy": "DRB algo", "note": f"Algo: BUY signal on {name}"})
+            o = res["order"]
+            if o["status"] == "REJECTED" or res.get("blocks"):
+                event("crit", f"Algo BUY on {name} was blocked: {'; '.join(res.get('blocks') or [o.get('reject_reason') or ''])}", a["id"])
+            else:
+                event("info", f"Algo bought {qty} × {name} ({o['status'].lower()}).", a["id"])
+        elif ({"SELL", "EXIT"} & set(hits)) and pos is not None and pos["netQty"] > 0:
+            engine.square_off(pos["key"], why=f"Algo: SELL signal on {name}", actor="algo")
+            event("info", f"Algo sold {pos['netQty']} × {name} on the SELL signal.", a["id"])
+    except Exception as e:   # never let the algo break the alert loop
+        event("crit", f"Algo error on {name}: {e}", a["id"])
 
 
 _last_ind_eval = [0.0]
 
 
-def evaluate(md, settings, pf):
+def evaluate(md, settings, pf, engine=None):
     import time as _t
     run_ind = _t.time() - _last_ind_eval[0] > 15
     if run_ind:
@@ -167,7 +202,7 @@ def evaluate(md, settings, pf):
             continue
         if a["kind"] == "INDICATOR_SIGNAL":
             if run_ind:
-                _indicator_alert(a, md, settings)
+                _indicator_alert(a, md, settings, engine)
             continue
         hit, desc = _condition(a, md, pf)
         if hit is None:

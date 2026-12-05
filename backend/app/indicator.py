@@ -36,6 +36,8 @@ DEFAULTS = {
     # M2 ("+ Signals" version, the trader's latest): filtered BUY / SELL + T1 marker.
     # "original" = the earlier plain crossover BUY / EXIT.
     "signalVersion": "filtered",
+    # Stop-loss marker: after a BUY, "SL" when the option trades this many points under the BUY price (0 = off)
+    "slPoints": 10.0,
     # A: IV formula. "trader" = |spot − strike| (as in the scripts); "perSide" = textbook intrinsic
     "ivFormula": "trader",
     "ivAngle": 0.5,                 # A: IV slope threshold (~45°)
@@ -382,6 +384,7 @@ def compute(bars, strike, opt, p, step, itm=None):
     states = [None] * n
     wait_green = paint_wait = False
     last = {"bullCross": None, "bearCross": None, "buy": None, "exit": None}
+    sl_ref = None          # option price at the last BUY, until SELL / EXIT / SL
     scores = {"call": 0, "put": 0}
     conds = {}
     vol_now = {"buy": None, "sell": None, "delta": None}
@@ -403,6 +406,17 @@ def compute(bars, strike, opt, p, step, itm=None):
             # SELL: premium crosses below entry AND PutIV > CallIV
             if dn_x and None not in (ci, pi_) and pi_ > ci:
                 markers.append({"t": t, "type": "SELL", "group": "premium"}); last["exit"] = t
+            # (T1 below)
+        # Stop-loss: after a BUY, the option trading slPoints under the BUY bar's close
+        if markers and markers[-1]["t"] == t and markers[-1]["type"] == "BUY":
+            sl_ref = c[i]
+        elif markers and markers[-1]["t"] == t and markers[-1]["type"] in ("SELL", "EXIT"):
+            sl_ref = None
+        elif sl_ref is not None and p.get("slPoints") and l[i] <= sl_ref - float(p["slPoints"]):
+            markers.append({"t": t, "type": "SL", "group": "premium", "price": round(sl_ref - float(p["slPoints"]), 2)})
+            last["sl"] = t
+            sl_ref = None
+        if p["signalVersion"] != "original":
             # T1: premium at or above Target 1 (marks every bar while true, as in the script)
             if t1[i] is not None and prem[i] >= t1[i]:
                 markers.append({"t": t, "type": "T1", "group": "target",
