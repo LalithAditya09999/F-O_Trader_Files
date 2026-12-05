@@ -236,6 +236,9 @@ class Engine:
                                 (order["oco_group"], order["id"])):
                 self._cancel_row(sib, "OCO: sibling leg filled", actor="system")
 
+        if order["role"] == "TARGET":
+            alerts.event("warn", f"PROFIT BOOKED: sold {_label(order)} at ₹{order['avg_paise'] / 100:.2f} (target hit).")
+
         # A stop-loss leg filled: tell the trader straight away
         if order["role"] == "SL":
             parent = self.get_order(order["oco_group"]) if order["oco_group"] else None
@@ -256,6 +259,15 @@ class Engine:
                 order = {**order, "stop_loss_paise": stop}
                 alerts.event("info", f"Stop-loss set for {_label(order)}: exit if it falls to ₹{stop / 100:.2f} "
                                      f"({sl_pts:g} points under the ₹{order['avg_paise'] / 100:.2f} buy).")
+
+        # Algo buys: book profit N points over the fill
+        tgt_pts = float(settings["risk"].get("algo_target_points") or 0)
+        if (order["role"] == "ENTRY" and order["side"] == "BUY" and order.get("strategy") == "DRB algo"
+                and not order["target_paise"] and tgt_pts > 0 and order["avg_paise"]):
+            tgt = int(round((order["avg_paise"] + tgt_pts * 100) / 5) * 5)
+            db.execute("UPDATE orders SET target_paise=? WHERE id=?", (tgt, order["id"]))
+            order = {**order, "target_paise": tgt}
+            alerts.event("info", f"Profit target set for {_label(order)}: book at ₹{tgt / 100:.2f} ({tgt_pts:g} points over the buy).")
 
         # Bracket: an entry carrying stop-loss / target spawns the protective legs
         if order["role"] == "ENTRY" and (order["stop_loss_paise"] or order["target_paise"]):

@@ -353,15 +353,21 @@ def get_indicator(request: Request, symbol: str | None = None, expiry: str | Non
     from . import backtest
     lot = settings["lot_sizes"].get(symbol, 1)
     sl = float(params.get("slPoints", indicator.DEFAULTS["slPoints"]))
+    tgt = float(params.get("targetPoints") or 0)
+    hours = backtest.parse_hours(params.get("algoHours"))
     for side in ("selected", "opposite"):
         r = res.get(side)
         if not r or not r.get("bars"):
             continue
         label = f"{symbol} {strike} {r.get('optType', '')}".strip()
-        tr, ch = backtest.trades(r, lot, sl, settings["charges"], label)
+        tr, ch = backtest.trades(r, lot, sl, settings["charges"], label, tgt, hours)
+        # every hour, unfiltered, so the hourly table shows the hours you left out too
+        tr_all, _ = backtest.trades(r, lot, sl, settings["charges"], label, tgt, None) if hours else (tr, ch)
         perf = reports.performance({"closed": tr}, settings["starting_capital_paise"], ch)
         perf["closed"] = perf.pop("tradeList")[::-1]
-        perf.update({"lot": lot, "slPoints": sl, "bars": len(r["bars"])})
+        perf["byHour"] = reports._by_hour(tr_all, settings["starting_capital_paise"])
+        perf.update({"lot": lot, "slPoints": sl, "targetPoints": tgt,
+                     "hours": sorted(hours) if hours else None, "bars": len(r["bars"])})
         r["strategy"] = perf
     return res
 

@@ -69,7 +69,10 @@ def performance(pf, capital_paise=None, charges_by_day=None, start=None, end=Non
             max_dd_pct = round(dd / peak * 100, 2) if peak else 0.0
         curve.append({"ts": t["ts"], "equityPaise": equity - capital})
 
+    by_hour = _by_hour(trades, capital)
+
     return {
+        "byHour": by_hour,
         "periodFrom": period_from,
         "periodTo": period_to,
         "tradingDays": len(days),
@@ -103,6 +106,41 @@ def performance(pf, capital_paise=None, charges_by_day=None, start=None, end=Non
         "byDay": by_day,
         "tradeList": trades,
     }
+
+
+SESSION_HOURS = [9, 10, 11, 12, 13, 14, 15]   # NSE 09:15-15:30, bucketed by the clock hour
+
+
+def _hour_label(h):
+    return {9: "09:15–10:00", 15: "15:00–15:30"}.get(h, f"{h:02d}:00–{h + 1:02d}:00")
+
+
+def _by_hour(trades, capital):
+    """
+    Per clock hour of the ENTRY (or of the close, when the entry time is unknown):
+    trades, wins, losses, winning %, net P&L (after the trade's own charges when known)
+    and the maximum drawdown of that hour's trades taken on their own.
+    """
+    hour_of = lambda t: int((t.get("entryTs") or t["ts"])[11:13])
+    rows = []
+    # the session hours, plus any other hour with trades (the simulated market runs round the clock)
+    for h in sorted(set(SESSION_HOURS) | {hour_of(t) for t in trades}):
+        ts = [t for t in trades if hour_of(t) == h]
+        n = len(ts)
+        pnl = [t["pnlPaise"] - int(t.get("chargesPaise") or 0) for t in ts]
+        wins = sum(1 for t in ts if t["pnlPaise"] > 0)
+        eq = peak = dd = 0
+        for v in pnl:
+            eq += v
+            peak = max(peak, eq)
+            dd = min(dd, eq - peak)
+        wr = round(wins / n * 100, 1) if n else None
+        net = sum(pnl)
+        rows.append({"hour": h, "label": _hour_label(h), "trades": n, "wins": wins, "losses": sum(1 for t in ts if t["pnlPaise"] < 0),
+                     "winRate": wr, "netPaise": net, "maxDrawdownPaise": dd,
+                     "maxDrawdownPct": round(dd / capital * 100, 2) if capital else None,
+                     "profitable": n > 0 and net > 0 and wr > GOOD_WIN_RATE})
+    return rows
 
 
 def to_csv(rows, columns):

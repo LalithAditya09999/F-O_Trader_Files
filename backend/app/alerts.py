@@ -170,8 +170,14 @@ def _algo_act(engine, settings, a, ch, expiry, strike, opt, hits, name):
     pos = next((x for x in engine.portfolio(settings)["positions"]
                 if x["netQty"] and x["symbol"] == ch["symbol"] and x["expiry"] == expiry
                 and int(x["strike"]) == int(strike) and x["optType"] == opt), None)
+    from datetime import datetime
+    from .backtest import parse_hours
+    hours = parse_hours((p.get("inputs") or {}).get("algoHours"))
     try:
-        if "BUY" in hits and pos is None:
+        if "BUY" in hits and pos is None and hours and datetime.now(db.IST).hour not in hours:
+            event("info", f"Algo skipped the BUY on {name}: {datetime.now(db.IST):%H:%M} is outside its trading hours "
+                          f"({', '.join(f'{h}:00' for h in sorted(hours))}).", a["id"])
+        elif "BUY" in hits and pos is None:
             lots = max(1, int(p.get("algoLots", 1)))
             qty = lots * settings["lot_sizes"].get(ch["symbol"], 1)
             res = engine.place({"symbol": ch["symbol"], "expiry": expiry, "strike": strike, "optType": opt,

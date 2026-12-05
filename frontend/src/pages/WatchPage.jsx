@@ -7,7 +7,7 @@ import { num, pnlCls, rs, signed } from "../format.js";
 export const IND_DEFAULTS = {
   tf: 5, mode: "Normalized", length: 20, scale: 10, t1Mult: 1.2, t2Mult: 1.5, signalVersion: "filtered",
   ivFormula: "trader", ivAngle: 0.5, probRsiLen: 7, volMult: 2, adxLen: 14, pivotLen: 14, rsi2Len: 9,
-  midZonePct: 0.1, preOpen: "", advanced: true, advRsiLen: 7, slPoints: 10,
+  midZonePct: 0.1, preOpen: "", advanced: true, advRsiLen: 7, slPoints: 10, targetPoints: 0, algoHours: "",
 };
 // Defaults follow the trader's email of 13 May 2026: set 1 IV/TV, set 2 Call IV/Put IV, set 3 Premium/Entry; no T1/T2 lines.
 const VIEW_DEFAULTS = { ivtv: true, callput: true, itm: false, targets: false, allSignals: false, candles: "ivtv", shade: false };
@@ -132,13 +132,13 @@ export default function WatchPage({ ctx }) {
   const startAlgo = async () => {
     if (!confirm(`Start the paper algo on ${chain.symbol} ${strike} ${pick.optType} (${p.tf} min)?
 
-On every BUY signal it buys 1 lot (paper money). It exits on a ${p.slPoints || 10}-point stop-loss or the SELL signal. Results build up in Account → Funds and performance.`)) return;
+On every BUY signal${p.algoHours ? ` in the hours ${p.algoHours}` : ""} it buys 1 lot (paper money). It exits on a ${p.slPoints || 10}-point stop-loss${Number(p.targetPoints) ? `, books profit at +${p.targetPoints} points,` : ""} or on the SELL signal. Results build up in Account → Funds and performance.`)) return;
     try {
       const inputs = Object.fromEntries(Object.entries(p).filter(([, v]) => v !== "" && v != null));
       await api("/alerts", { method: "POST", body: { kind: "INDICATOR_SIGNAL", label: `Algo (paper): ${chain.symbol} ${strike} ${pick.optType}, ${p.tf} min`,
         params: { symbol: chain.symbol, expiry: chain.expiry, strike, optType: pick.optType, tf: p.tf, length: p.length, watch: "selected", inputs, autoTrade: true, algoLots: 1 } } });
       // the order stop-loss follows the chart's stop-loss input (locked while the kill switch / cool-off is on)
-      await api("/settings", { method: "PUT", body: { risk: { auto_stop_loss_points: Number(p.slPoints || 10) } } }).catch(() => {});
+      await api("/settings", { method: "PUT", body: { risk: { auto_stop_loss_points: Number(p.slPoints || 10), algo_target_points: Number(p.targetPoints || 0) } } }).catch(() => {});
       toast("ok", `Algo started on ${chain.symbol} ${strike} ${pick.optType}. It trades in paper money only.`);
       const r = await api("/alerts"); setRules(r.alerts.filter((a) => a.active));
     } catch (e) { toast("err", e.message); }
@@ -260,9 +260,11 @@ On every BUY signal it buys 1 lot (paper money). It exits on a ${p.slPoints || 1
                       <option value="trader">|Spot − Strike| (script)</option><option value="perSide">Per side</option></select></div>
                   <div className="field"><label>Premium mode</label>
                     <select value={p.mode} onChange={(e) => setP({ ...p, mode: e.target.value })}>{["Normalized", "Raw", "Scaled"].map((x) => <option key={x}>{x}</option>)}</select></div>
-                  {[["slPoints", "Stop-loss (points)"], ["length", "Entry length"], ["t1Mult", "Target 1 ×"], ["t2Mult", "Target 2 ×"], ["scale", "Scale ×"], ["ivAngle", "IV slope threshold"],
+                  {[["slPoints", "Stop-loss (points)"], ["targetPoints", "Book profit at (points, 0 = off)"], ["length", "Entry length"], ["t1Mult", "Target 1 ×"], ["t2Mult", "Target 2 ×"], ["scale", "Scale ×"], ["ivAngle", "IV slope threshold"],
                     ["adxLen", "ADX length"], ["advRsiLen", "RSI length"], ["pivotLen", "Pivot lookback"], ["midZonePct", "Mid zone %"], ["preOpen", "Pre-open level"]].map(([k, l]) => (
                     <div key={k} className="field"><label>{l}</label><input type="number" step="any" value={p[k]} onChange={setNum(k)} /></div>))}
+                  <div className="field"><label>Trade only these hours (e.g. 10,11,14; blank = all)</label>
+                    <input value={p.algoHours || ""} placeholder="all hours" onChange={(e) => setP({ ...p, algoHours: e.target.value.replace(/[^0-9,]/g, "") })} /></div>
                 </div>
                 <div><button className="btn sm" onClick={() => { setP(IND_DEFAULTS); setView(VIEW_DEFAULTS); }}>Reset to the script's defaults</button></div>
               </div>
@@ -282,7 +284,7 @@ On every BUY signal it buys 1 lot (paper money). It exits on a ${p.slPoints || 1
             <div><div className="l">Cross strength</div><div className="v" style={{ fontSize: 16 }}>Call {d.callScore ?? "—"}/6 · Put {d.putScore ?? "—"}/6</div>
               <div className="s">ADX {num(d.adx, 1)} · RSI {num(d.rsi, 1)}</div></div>
           </div>
-          <StrategyTest st={shown?.strategy} name={`${strike} ${optShown}`} tf={p.tf} />
+          <StrategyTest st={shown?.strategy} name={`${strike} ${optShown}`} tf={p.tf} onHours={(h) => setP({ ...p, algoHours: h })} />
         </section>
       </div>
     </div>
@@ -290,7 +292,7 @@ On every BUY signal it buys 1 lot (paper money). It exits on a ${p.slPoints || 1
 }
 
 // The trader's strategy replayed over the bars on the chart: BUY in, stop-loss or SELL out.
-function StrategyTest({ st, name, tf }) {
+function StrategyTest({ st, name, tf, onHours }) {
   const [open, setOpen] = useState(false);
   if (!st) return null;
   const has = st.trades > 0;
@@ -301,7 +303,7 @@ function StrategyTest({ st, name, tf }) {
       <div className="row wrap" style={{ gap: 8, alignItems: "baseline" }}>
         <h3 style={{ margin: 0 }}>Strategy test on this chart</h3>
         <span className="small muted">
-          {name} · {tf} min · BUY signal in, out at {num(st.slPoints, 1)}-point stop-loss or SELL · 1 lot ({st.lot}) · on {rs(st.capitalPaise, 0)}
+          {name} · {tf} min · BUY signal in{st.hours ? ` (only ${st.hours.map((h) => h + ":00").join(", ")} hours)` : ""}, out at {num(st.slPoints, 1)}-point stop-loss{st.targetPoints ? `, +${num(st.targetPoints, 1)}-point profit` : ""} or SELL · 1 lot ({st.lot}) · on {rs(st.capitalPaise, 0)}
         </span>
       </div>
       {!has ? (
@@ -317,6 +319,7 @@ function StrategyTest({ st, name, tf }) {
             <div><div className="l">Avg invested</div><div className="v">{rs(st.avgInvestedPaise, 0)}</div><div className="s">entry price × {st.lot}</div></div>
             <div><div className="l">Period</div><div className="v" style={{ fontSize: 15 }}>{st.periodFrom === st.periodTo ? st.periodFrom : `${st.periodFrom} to ${st.periodTo}`}</div><div className="s">{st.tradingDays} day{st.tradingDays === 1 ? "" : "s"} of bars</div></div>
           </div>
+          <HourTable rows={st.byHour} chosen={st.hours} onHours={onHours} />
           <button className="btn sm ghost" style={{ marginTop: 8 }} onClick={() => setOpen(!open)}>{open ? "Hide" : "Show"} the {st.trades} trades</button>
           {open && (
             <div className="table-wrap" style={{ maxHeight: 300, marginTop: 6 }}>
@@ -329,6 +332,42 @@ function StrategyTest({ st, name, tf }) {
                 </tbody></table></div>)}
         </>
       )}
+    </div>
+  );
+}
+
+// Which hour of the day the strategy makes money in: winning % and drawdown per hour.
+export function HourTable({ rows, chosen, onHours, note }) {
+  if (!rows) return null;
+  const used = rows.filter((r) => r.trades);
+  if (!used.length) return null;
+  const good = rows.filter((r) => r.profitable).map((r) => r.hour);
+  const pctS = (v) => (v == null ? "—" : num(v, 1) + "%");
+  return (
+    <div style={{ marginTop: 12 }}>
+      <div className="row wrap" style={{ gap: 8, alignItems: "baseline" }}>
+        <b style={{ fontWeight: 500 }}>By hour</b>
+        <span className="small muted">{note || "by the hour each trade was entered · profitable = net gain and winning % above 35%"}</span>
+        {onHours && (
+          <span className="spacer" />
+        )}
+        {onHours && good.length > 0 && (
+          <button className="btn sm" onClick={() => onHours(good.join(","))}>Trade only the profitable hours ({good.map((h) => h + ":00").join(", ")})</button>
+        )}
+        {onHours && chosen && <button className="btn sm ghost" onClick={() => onHours("")}>Back to all hours</button>}
+      </div>
+      <div className="table-wrap" style={{ marginTop: 6 }}>
+        <table><thead><tr><th className="l">Hour</th><th>Trades</th><th>Won</th><th>Lost</th><th>Winning %</th><th>Net</th><th>Max drawdown</th><th className="l"></th></tr></thead>
+          <tbody>{rows.map((r) => (
+            <tr key={r.hour} style={r.profitable ? { background: "rgba(36,123,80,0.06)" } : undefined}>
+              <td className="l">{r.label}{chosen && !chosen.includes(r.hour) ? <span className="small muted"> · not traded</span> : null}</td>
+              <td className={r.trades ? "" : "muted"}>{r.trades}</td><td className={r.trades ? "" : "muted"}>{r.wins}</td><td className={r.trades ? "" : "muted"}>{r.losses}</td>
+              <td className={r.winRate == null ? "muted" : r.winRate > 35 ? "green" : "red"}>{pctS(r.winRate)}</td>
+              <td className={r.trades ? pnlCls(r.netPaise) : "muted"}>{r.trades ? signed(r.netPaise) : "—"}</td>
+              <td className={r.maxDrawdownPaise ? "red" : "muted"}>{r.maxDrawdownPaise ? `${rs(r.maxDrawdownPaise, 0)} (${num(r.maxDrawdownPct, 2)}%)` : "—"}</td>
+              <td className="l small">{r.profitable ? <span className="green">profitable</span> : r.trades ? <span className="muted">avoid</span> : ""}</td>
+            </tr>))}
+          </tbody></table></div>
     </div>
   );
 }

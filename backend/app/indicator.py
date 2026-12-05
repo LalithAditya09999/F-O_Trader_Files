@@ -38,6 +38,10 @@ DEFAULTS = {
     "signalVersion": "filtered",
     # Stop-loss marker: after a BUY, "SL" when the option trades this many points under the BUY price (0 = off)
     "slPoints": 10.0,
+    # Strategy / algo: book profit this many points over the entry (0 = off) and the clock hours
+    # to take BUYs in, e.g. "10,11,14" (empty = all hours)
+    "targetPoints": 0.0,
+    "algoHours": "",
     # A: IV formula. "trader" = |spot − strike| (as in the scripts); "perSide" = textbook intrinsic
     "ivFormula": "trader",
     "ivAngle": 0.5,                 # A: IV slope threshold (~45°)

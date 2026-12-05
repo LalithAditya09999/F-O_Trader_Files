@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { num, pnlCls, rs, signed } from "../format.js";
+import { HourTable } from "./WatchPage.jsx";
 
 function EquityCurve({ points }) {
   if (points.length < 2) return <div className="empty">Close a few trades to see the equity curve.</div>;
@@ -113,6 +114,8 @@ export default function ReportsPage({ ctx }) {
                 </tr>))}
             </tbody></table></div>
       </div>
+
+      {has && <div className="card"><div className="card-b" style={{ paddingTop: 4 }}><HourTable rows={r.byHour} note="by the hour each trade closed · profitable = net gain and winning % above 35%" /></div></div>}
 
       <div className="card"><div className="card-h"><h3>Trades</h3>
         <span className="small muted">invested = entry price × quantity · profit = points × quantity</span></div>
