@@ -51,6 +51,7 @@ export default function WatchPage({ ctx }) {
     localStorage.setItem(STORE, JSON.stringify({ p, view, strike: pick.strike, optType: pick.optType }));
   }, [p, view, pick]);
 
+  const replaying = chain?.source === "REPLAY";
   const query = useMemo(() => {
     if (!chain || !strike) return null;
     const q = new URLSearchParams({ symbol: chain.symbol, expiry: chain.expiry, strike, optType: pick.optType });
@@ -66,9 +67,9 @@ export default function WatchPage({ ctx }) {
       catch (e) { if (live) setErr(e.message); }
     };
     const t = setTimeout(load, 200);
-    const id = setInterval(load, 15000);
+    const id = setInterval(load, replaying ? 3000 : 15000);   // a replay moves many minutes a second
     return () => { live = false; clearTimeout(t); clearInterval(id); };
-  }, [query]);
+  }, [query, replaying]);
 
   useEffect(() => {
     const load = () => api("/alerts").then((r) => { setEvents(r.events); setRules(r.alerts.filter((a) => a.active)); }).catch(() => {});

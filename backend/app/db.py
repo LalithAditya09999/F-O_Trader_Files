@@ -119,8 +119,16 @@ BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
 _conn = None
 
 
+_clock = None   # demo replay: a function giving the replayed time (see replay.py)
+
+
+def set_clock(fn):
+    global _clock
+    _clock = fn
+
+
 def now_ist() -> datetime:
-    return datetime.now(IST)
+    return _clock() if _clock else datetime.now(IST)
 
 
 def ts() -> str:

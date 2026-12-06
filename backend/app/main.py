@@ -14,7 +14,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import alerts, analytics, audit, db, indicator, portfolio, reports, risk
+from . import alerts, analytics, audit, db, indicator, portfolio, reports, replay, risk
 from .config import FRONTEND_DIST, SYMBOLS
 from .marketdata import MarketData
 from .oms import Engine, OrderError
@@ -54,13 +54,21 @@ def market_loop():
             engine.on_tick()
         except Exception:
             log.exception("market loop error")
-        _stop.wait(2)
+        # a replay runs many market minutes per second: check prices and stops more often
+        _stop.wait(0.5 if md.replay.active else 2)
 
 
 @asynccontextmanager
 async def lifespan(app):
     db.conn()
     alerts.seed_defaults()
+    if db.get_settings()["data_source"] == "replay":     # carry on with a demo replay after a restart
+        try:
+            if not md.replay.restore():
+                raise ValueError("no replay state")
+        except Exception as e:
+            log.warning("replay could not resume (%s); back to the normal data source", e)
+            db.save_settings({"data_source": db.get_state("replay:prev_source") or "auto"})
     audit.log("SYSTEM_START", {"broker": db.get_settings()["broker"]}, actor="system")
     t = threading.Thread(target=market_loop, name="market-loop", daemon=True)
     t.start()
@@ -177,6 +185,7 @@ def get_chain(symbol: str | None = None, expiry: str | None = None, band: int | 
         "spot": chain["spot"], "atm": chain["atm"], "step": chain["step"], "timestamp": chain["timestamp"],
         "source": chain["source"], "marketOpen": chain.get("marketOpen"), "stale": chain.get("stale", False),
         "fallback": chain.get("fallback"),
+        "replay": md.replay.status() if chain["source"] == "REPLAY" else None,
         "lotSize": settings["lot_sizes"].get(symbol, 1),
         "rows": rows,
         "summary": analytics.chain_summary(chain, rows),
@@ -423,8 +432,13 @@ def get_settings():
 @app.put("/api/settings")
 def put_settings(payload: dict = Body(...)):
     current = db.get_settings()
-    if "data_source" in payload and payload["data_source"] not in ("auto", "nse", "sim", "angelone"):
+    if "data_source" in payload and payload["data_source"] == "replay" and current["data_source"] != "replay":
+        raise OrderError("Start a demo replay from the Replay panel (it needs a recorded day).")
+    if "data_source" in payload and payload["data_source"] not in ("auto", "nse", "sim", "angelone", "replay"):
         raise OrderError("data_source must be auto, nse, sim or angelone")
+    if current["data_source"] == "replay" and payload.get("data_source", "replay") != "replay":
+        _end_replay("Demo replay ended (data source changed)")
+        current = db.get_settings()
     if "symbol" in payload and payload["symbol"] not in SYMBOLS:
         raise OrderError("Unknown symbol")
     if "broker" in payload and payload["broker"] != "paper":
@@ -457,6 +471,86 @@ def put_settings(payload: dict = Body(...)):
     diff = {k: {"from": before.get(k), "to": after.get(k)} for k in payload if before.get(k) != after.get(k)}
     audit.log("SETTINGS_CHANGED", diff)
     return {"settings": after}
+
+
+# ── demo mode: replay a real recorded day ───────────────────────────────────
+
+def _end_replay(why):
+    """Close the replay's paper trades at the replayed prices, then go back to the real clock and data."""
+    if md.replay.active:
+        engine.cancel_all(why=why, actor="system")
+        engine.square_off(why=why, actor="system")
+        audit.log("REPLAY_STOP", {"day": md.replay.day_id, "at": md.replay.status().get("time")}, actor="user")
+        md.replay.unload()
+    if db.get_settings()["data_source"] == "replay":
+        db.save_settings({"data_source": db.get_state("replay:prev_source") or "auto"})
+    md.clear()
+
+
+@app.get("/api/replay")
+def replay_status():
+    return {"days": replay.list_days(), "speeds": list(replay.SPEEDS), "status": md.replay.status()}
+
+
+@app.post("/api/replay/record")
+def replay_record(payload: dict = Body(default={})):
+    symbol = (payload.get("symbol") or db.get_settings()["symbol"]).upper()
+    if symbol not in SYMBOLS:
+        raise HTTPException(400, "Unknown symbol")
+    try:
+        day = replay.record(md, symbol)
+    except Exception as e:
+        raise HTTPException(502, f"Could not record from NSE: {e}")
+    audit.log("REPLAY_RECORDED", day, actor="user")
+    return {"day": day, "days": replay.list_days()}
+
+
+@app.post("/api/replay/start")
+def replay_start(payload: dict = Body(...)):
+    settings = db.get_settings()
+    at = str(payload.get("at") or "09:15")
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
+        raise HTTPException(400, "Start time must look like 09:15")
+    if settings["data_source"] != "replay":
+        working = db.query_one("SELECT COUNT(*) n FROM orders WHERE status IN ('OPEN','TRIGGER_PENDING')")["n"]
+        open_pos = [p for p in engine.portfolio(settings)["positions"] if p["netQty"]]
+        if working or open_pos:
+            raise OrderError("Close your open positions and working orders first: they belong to the real market, "
+                             "not to the replayed day.")
+        db.set_state("replay:prev_source", settings["data_source"])
+    else:
+        _end_replay("Demo replay restarted")
+        db.set_state("replay:prev_source", db.get_state("replay:prev_source") or "auto")
+    try:
+        md.replay.load(str(payload.get("day") or ""), int(payload.get("speed") or 30), at)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    db.save_settings({"data_source": "replay", "symbol": md.replay.data["symbol"]})
+    md.clear()
+    audit.log("REPLAY_START", {"day": md.replay.day_id, "speed": md.replay.speed, "at": at}, actor="user")
+    return {"status": md.replay.status()}
+
+
+@app.post("/api/replay/control")
+def replay_control(payload: dict = Body(...)):
+    at = payload.get("at")
+    if at and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(at)):
+        raise HTTPException(400, "Time must look like 10:30")
+    if at and md.replay.active and str(at) < md.replay.status()["time"][:5]:
+        raise HTTPException(400, "A replay only moves forward; use Restart to go back.")
+    try:
+        md.replay.control(speed=int(payload["speed"]) if payload.get("speed") else None,
+                          paused=payload.get("paused"), at=at)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    md.clear()
+    return {"status": md.replay.status()}
+
+
+@app.post("/api/replay/stop")
+def replay_stop():
+    _end_replay("Demo replay ended")
+    return {"status": md.replay.status()}
 
 
 @app.post("/api/paper/reset")

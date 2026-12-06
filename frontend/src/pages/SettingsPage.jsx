@@ -45,6 +45,7 @@ function AngelCard({ toast }) {
   );
 }
 import { api } from "../api.js";
+import { ReplayCard } from "../components/Replay.jsx";
 
 export default function SettingsPage({ ctx }) {
   const { settings, loadSettings, toast, refresh } = ctx;
@@ -100,6 +101,7 @@ export default function SettingsPage({ ctx }) {
                 <option value="auto">Auto: NSE when reachable, else simulated</option>
                 <option value="nse">NSE only (delayed; orders only in market hours)</option>
                 <option value="sim">Simulated live market (practise any time)</option>
+                {s.data_source === "replay" && <option value="replay">Demo replay of a real day (end it to switch)</option>}
               </select></div>
             <div className="field"><label>Default index</label>
               <select value={s.symbol} onChange={(e) => save({ symbol: e.target.value })}>
@@ -133,6 +135,7 @@ export default function SettingsPage({ ctx }) {
         </div>
       </div>
       <div className="stack">
+        <ReplayCard ctx={ctx} />
         <AngelCard toast={toast} />
         {mapEditor("lot_sizes", "Lot sizes (verify against NSE circulars)")}
         {mapEditor("freeze_qty", "Freeze quantity (max per order)")}

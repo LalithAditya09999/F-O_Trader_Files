@@ -8,6 +8,7 @@ import ChainPage from "./pages/ChainPage.jsx";
 import AlertsPage from "./pages/AlertsPage.jsx";
 import OrdersPage from "./pages/OrdersPage.jsx";
 import AccountPage from "./pages/AccountPage.jsx";
+import { ReplayBar, startReplay } from "./components/Replay.jsx";
 
 // Five places, named in words (Kite's principle: a few plain destinations).
 export const PAGES = [
@@ -127,6 +128,17 @@ export default function App() {
     }
   };
 
+  const replayLatest = async () => {
+    try {
+      const r = await api("/replay");
+      if (!r.days.length) { toast("warn", "No recorded day to replay yet. Record one in Account → Data and settings."); return; }
+      await startReplay(ctx, { day: r.days[0].id, speed: 30 });
+      go("watch");
+    } catch (e) {
+      toast("err", e.message);
+    }
+  };
+
   // One notice at a time, most serious first.
   const risk = state?.risk;
   let notice = null;
@@ -136,7 +148,8 @@ export default function App() {
   else if (chainErr) notice = { cls: "bad", text: `Market data: ${chainErr}` };
   else if (chain?.fallback) notice = { cls: "warn", text: `${chain.fallback}.`, action: ["Check connection", () => go("account")] };
   else if (chain && chain.source === "NSE" && !chain.marketOpen)
-    notice = { cls: "", text: "Market is closed. Prices are from the last close and orders are blocked.", action: ["Practise on the simulated market", switchToSim] };
+    notice = { cls: "", text: "Market is closed. Prices are from the last close and orders are blocked.", action: ["Practise on the simulated market", switchToSim],
+      action2: ["Replay a real day (demo)", replayLatest] };
 
   return (
     <>
@@ -144,9 +157,11 @@ export default function App() {
       {notice && (
         <div className={"notice " + notice.cls} role="status">
           <span className="grow">{notice.text}</span>
+          {notice.action2 && <button className="btn sm" onClick={notice.action2[1]}>{notice.action2[0]}</button>}
           {notice.action && <button className="btn sm" onClick={notice.action[1]}>{notice.action[0]}</button>}
         </div>
       )}
+      <ReplayBar ctx={ctx} />
       <main className="page">
         {page === "watch" && <WatchPage ctx={ctx} />}
         {page === "chain" && <ChainPage ctx={ctx} />}

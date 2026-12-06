@@ -51,7 +51,7 @@ export default function TopBar({ ctx, page }) {
 
   const src = chain?.source;
   const live = src === "ANGEL" || (src === "NSE" && chain?.marketOpen && !chain?.fallback);
-  const srcText = !chain ? "Connecting" : src === "ANGEL" ? "Angel One live" : src === "SIM" ? "Simulated" :
+  const srcText = !chain ? "Connecting" : src === "ANGEL" ? "Angel One live" : src === "SIM" ? "Simulated" : src === "REPLAY" ? `Replay ${chain.replay?.date?.slice(5) ?? ""}` :
     chain.fallback ? "NSE delayed (fallback)" : chain.marketOpen ? "NSE delayed" : "Market closed";
   const unread = state?.events?.filter((e) => e.level !== "info").length || 0;
 
@@ -73,7 +73,7 @@ export default function TopBar({ ctx, page }) {
           </select>
           <span>{chain ? num(chain.spot) : "—"}</span>
         </div>
-        <span className="status-text hide-sm"><span className={"status-dot" + (live ? " live" : "")} />{srcText} · {clock}</span>
+        <span className="status-text hide-sm"><span className={"status-dot" + (live ? " live" : "")} />{srcText} · {src === "REPLAY" ? chain.replay?.time?.slice(0, 5) : clock}</span>
         {notif === "default" && <button className="btn sm hide-md" onClick={askNotif}>Turn on desktop alerts</button>}
         <button className={"btn sm" + (risk?.killSwitch ? "" : " danger")} onClick={toggleKill} title="Emergency stop for today">
           {risk?.killSwitch ? "Kill switch on" : "Kill switch"}

@@ -23,6 +23,7 @@ from . import analytics
 from .angelone import AngelOne
 from .config import DATA_DIR, SIM_START_SPOT
 from .db import now_ist
+from .replay import Replay
 
 log = logging.getLogger("marketdata")
 
@@ -288,6 +289,7 @@ class MarketData:
         self.active_source = "SIM"
         self.lock = threading.Lock()
         self.generation = 0   # bumped by clear(); fetches started before a clear are not cached
+        self.replay = Replay()   # demo mode: a recorded real day played back
 
     def _sim(self, symbol):
         if symbol not in self.sims:
@@ -314,8 +316,12 @@ class MarketData:
                 return cached
             if cached and cached["source"] == "SIM" and mode == "sim" and now - self.fetched_at.get(key, 0) < 1.5:
                 return cached
+            if cached and cached["source"] == "REPLAY" and mode == "replay" and now - self.fetched_at.get(key, 0) < 1.0:
+                return cached
 
         chain = None
+        if mode == "replay":
+            chain = self.replay.chain(symbol, lot)   # never falls back: a demo must not mix in other prices
         if mode == "angelone":
             try:
                 chain = self.angel.chain(symbol, expiry)

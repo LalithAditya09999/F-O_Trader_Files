@@ -98,6 +98,10 @@ def _use_nse(md, settings):
     return settings.get("data_source", "auto") != "sim" and md.active_source == "NSE"
 
 
+def _use_replay(md, settings):
+    return settings.get("data_source") == "replay" and md.replay.active
+
+
 def _use_angel(md, settings):
     return settings.get("data_source") == "angelone" and md.active_source == "ANGEL"
 
@@ -132,6 +136,8 @@ def angel_bars(md, symbol, expiry, strike, opt, tf):
 
 def option_ticks(md, settings, symbol, expiry, strike, opt):
     """[(epoch, price)], [(epoch, qty)] or None"""
+    if _use_replay(md, settings):
+        return md.replay.ticks(f"{int(strike)}{opt}"), None
     if _use_nse(md, settings):
         d = datetime.strptime(expiry, "%d-%b-%Y").strftime("%d-%m-%Y")
         ident = f"OPTIDX{symbol}{d}{opt}{strike:.2f}"
@@ -141,6 +147,8 @@ def option_ticks(md, settings, symbol, expiry, strike, opt):
 
 
 def spot_ticks(md, settings, symbol):
+    if _use_replay(md, settings):
+        return md.replay.ticks("spot")
     if _use_nse(md, settings):
         return _session_only(_nse_ticks(md, NSE_SPOT_HIST.format(name=INDEX_NAME.get(symbol, symbol))))
     return list(md._sim(symbol).hist)
@@ -594,7 +602,7 @@ def run(md, settings, symbol, expiry, strike, opt, params=None, step=50):
     if _use_angel(md, settings):
         return _run_angel(md, symbol, expiry, strike, opt, p, step, tf)
     sp = spot_ticks(md, settings, symbol)
-    src = "NSE" if _use_nse(md, settings) else "SIM"
+    src = "REPLAY" if _use_replay(md, settings) else "NSE" if _use_nse(md, settings) else "SIM"
     out = {"symbol": symbol, "expiry": expiry, "strike": strike, "params": p, "source": src}
 
     # script B: fixed ITM contracts at the current ATM (the script takes them as symbol inputs)

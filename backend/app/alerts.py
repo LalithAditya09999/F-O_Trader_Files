@@ -141,11 +141,15 @@ def _indicator_alert(a, md, settings, engine=None):
             continue
         closed_t = bars[-2]["t"]      # only fully closed bars, like "once per bar close" in TradingView
         key = f"indalert:{a['id']}:{side}"
-        if db.get_state(key) == closed_t:
+        prev = db.get_state(key)
+        if prev == closed_t:
             continue
         db.set_state(key, closed_t)
+        # A fast replay can close several bars between two checks: act on each of them.
+        # Live, only the latest closed bar counts (a stale signal must never trade).
+        since = prev if settings.get("data_source") == "replay" and prev is not None and prev < closed_t else closed_t - 1
         # T1 stays true bar after bar; alert only on the bar it is first reached
-        hits = [m["type"] for m in sel.get("markers", []) if m["t"] == closed_t and m["type"] in wanted
+        hits = [m["type"] for m in sel.get("markers", []) if since < m["t"] <= closed_t and m["type"] in wanted
                 and (m["type"] != "T1" or m.get("first"))]
         if hits:
             name = f"{ch['symbol']} {strike} {sel['optType']} ({p.get('tf', 5)}m)"
@@ -170,7 +174,6 @@ def _algo_act(engine, settings, a, ch, expiry, strike, opt, hits, name):
     pos = next((x for x in engine.portfolio(settings)["positions"]
                 if x["netQty"] and x["symbol"] == ch["symbol"] and x["expiry"] == expiry
                 and int(x["strike"]) == int(strike) and x["optType"] == opt), None)
-    from datetime import datetime
     from .backtest import parse_hours
     hours = parse_hours((p.get("inputs") or {}).get("algoHours"))
     r = settings["risk"]
@@ -180,12 +183,12 @@ def _algo_act(engine, settings, a, ch, expiry, strike, opt, hits, name):
         "SELECT COUNT(*) n FROM orders WHERE role='ENTRY' AND side='BUY' AND status='FILLED' AND strategy='DRB algo' "
         "AND substr(created_at,1,10)=?", (db.today_ist(),))["n"] if cap else 0
     try:
-        if "BUY" in hits and pos is None and exit_t and datetime.now(db.IST).strftime("%H:%M") >= exit_t:
+        if "BUY" in hits and pos is None and exit_t and db.now_ist().strftime("%H:%M") >= exit_t:
             event("info", f"Algo skipped the BUY on {name}: it takes no new trades after {exit_t}.", a["id"])
         elif "BUY" in hits and pos is None and cap and done_today >= cap:
             event("info", f"Algo skipped the BUY on {name}: {done_today} of {cap} trade(s) for today already taken.", a["id"])
-        elif "BUY" in hits and pos is None and hours and datetime.now(db.IST).hour not in hours:
-            event("info", f"Algo skipped the BUY on {name}: {datetime.now(db.IST):%H:%M} is outside its trading hours "
+        elif "BUY" in hits and pos is None and hours and db.now_ist().hour not in hours:
+            event("info", f"Algo skipped the BUY on {name}: {db.now_ist():%H:%M} is outside its trading hours "
                           f"({', '.join(f'{h}:00' for h in sorted(hours))}).", a["id"])
         elif "BUY" in hits and pos is None:
             lots = max(1, int(p.get("algoLots", 1)))
@@ -210,7 +213,8 @@ _last_ind_eval = [0.0]
 
 def evaluate(md, settings, pf, engine=None):
     import time as _t
-    run_ind = _t.time() - _last_ind_eval[0] > 15
+    # a replay runs many minutes a second, so check signals on every pass
+    run_ind = _t.time() - _last_ind_eval[0] > (0 if settings.get("data_source") == "replay" else 15)
     if run_ind:
         _last_ind_eval[0] = _t.time()
     for a in list_all():
