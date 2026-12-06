@@ -8,6 +8,7 @@ export const IND_DEFAULTS = {
   tf: 5, mode: "Normalized", length: 20, scale: 10, t1Mult: 1.2, t2Mult: 1.5, signalVersion: "filtered",
   ivFormula: "trader", ivAngle: 0.5, probRsiLen: 7, volMult: 2, adxLen: 14, pivotLen: 14, rsi2Len: 9,
   midZonePct: 0.1, preOpen: "", advanced: true, advRsiLen: 7, slPoints: 10, targetPoints: 0, algoHours: "",
+  trailStartPoints: 0, trailGapPoints: 10, partialBooking: false, exitTime: "", maxTradesPerDay: 0, algoLots: 1,
 };
 // Defaults follow the trader's email of 13 May 2026: set 1 IV/TV, set 2 Call IV/Put IV, set 3 Premium/Entry; no T1/T2 lines.
 const VIEW_DEFAULTS = { ivtv: true, callput: true, itm: false, targets: false, allSignals: false, candles: "ivtv", shade: false };
@@ -130,15 +131,27 @@ export default function WatchPage({ ctx }) {
   // Algo (paper): the same signal rule, but it also buys on BUY and sells on SELL / stop-loss
   const algo = rules.find((a) => a.kind === "INDICATOR_SIGNAL" && a.params?.autoTrade);
   const startAlgo = async () => {
+    const lots = Math.max(1, Number(p.algoLots) || 1);
+    const exits = [
+      `a ${p.slPoints || 10}-point stop-loss`,
+      Number(p.trailStartPoints) ? `a trailing stop once it is up ${p.trailStartPoints} points (${p.trailGapPoints} points behind the best price)` : "",
+      Number(p.targetPoints) ? (p.partialBooking && lots >= 2 ? `booking half at +${p.targetPoints} points (the rest runs with the stop at the buy price)` : `booking profit at +${p.targetPoints} points`) : "",
+      "the SELL signal",
+      p.exitTime ? `a time exit at ${p.exitTime}` : "",
+    ].filter(Boolean);
     if (!confirm(`Start the paper algo on ${chain.symbol} ${strike} ${pick.optType} (${p.tf} min)?
 
-On every BUY signal${p.algoHours ? ` in the hours ${p.algoHours}` : ""} it buys 1 lot (paper money). It exits on a ${p.slPoints || 10}-point stop-loss${Number(p.targetPoints) ? `, books profit at +${p.targetPoints} points,` : ""} or on the SELL signal. Results build up in Account → Funds and performance.`)) return;
+On every BUY signal${p.algoHours ? ` in the hours ${p.algoHours}` : ""} it buys ${lots} lot${lots > 1 ? "s" : ""} (paper money)${Number(p.maxTradesPerDay) ? `, at most ${p.maxTradesPerDay} trade(s) a day` : ""}. It exits on ${exits.join(", ")}. Results build up in Account → Funds and performance.`)) return;
     try {
       const inputs = Object.fromEntries(Object.entries(p).filter(([, v]) => v !== "" && v != null));
       await api("/alerts", { method: "POST", body: { kind: "INDICATOR_SIGNAL", label: `Algo (paper): ${chain.symbol} ${strike} ${pick.optType}, ${p.tf} min`,
-        params: { symbol: chain.symbol, expiry: chain.expiry, strike, optType: pick.optType, tf: p.tf, length: p.length, watch: "selected", inputs, autoTrade: true, algoLots: 1 } } });
-      // the order stop-loss follows the chart's stop-loss input (locked while the kill switch / cool-off is on)
-      await api("/settings", { method: "PUT", body: { risk: { auto_stop_loss_points: Number(p.slPoints || 10), algo_target_points: Number(p.targetPoints || 0) } } }).catch(() => {});
+        params: { symbol: chain.symbol, expiry: chain.expiry, strike, optType: pick.optType, tf: p.tf, length: p.length, watch: "selected", inputs, autoTrade: true, algoLots: lots } } });
+      // the order exits follow the chart's inputs (locked while the kill switch / cool-off is on)
+      await api("/settings", { method: "PUT", body: { risk: {
+        auto_stop_loss_points: Number(p.slPoints || 10), algo_target_points: Number(p.targetPoints || 0),
+        algo_trail_start_points: Number(p.trailStartPoints || 0), algo_trail_gap_points: Number(p.trailGapPoints || 0),
+        algo_partial_booking: !!p.partialBooking, algo_exit_time: p.exitTime || "", algo_max_trades_per_day: Number(p.maxTradesPerDay || 0),
+      } } }).catch((e) => toast("warn", `Algo exits not saved: ${e.message}`));
       toast("ok", `Algo started on ${chain.symbol} ${strike} ${pick.optType}. It trades in paper money only.`);
       const r = await api("/alerts"); setRules(r.alerts.filter((a) => a.active));
     } catch (e) { toast("err", e.message); }
@@ -265,6 +278,12 @@ On every BUY signal${p.algoHours ? ` in the hours ${p.algoHours}` : ""} it buys 
                     <div key={k} className="field"><label>{l}</label><input type="number" step="any" value={p[k]} onChange={setNum(k)} /></div>))}
                   <div className="field"><label>Trade only these hours (e.g. 10,11,14; blank = all)</label>
                     <input value={p.algoHours || ""} placeholder="all hours" onChange={(e) => setP({ ...p, algoHours: e.target.value.replace(/[^0-9,]/g, "") })} /></div>
+                  {[["trailStartPoints", "Trail the stop once up (points, 0 = off)"], ["trailGapPoints", "Trailing gap (points behind best price)"],
+                    ["maxTradesPerDay", "Trades per day (0 = no cap)"], ["algoLots", "Lots per trade"]].map(([k, l]) => (
+                    <div key={k} className="field"><label>{l}</label><input type="number" step="any" min="0" value={p[k]} onChange={setNum(k)} /></div>))}
+                  <div className="field"><label>Close the trade at (HH:MM, blank = off)</label>
+                    <input type="time" value={p.exitTime || ""} onChange={(e) => setP({ ...p, exitTime: e.target.value })} /></div>
+                  <label className="check" style={{ alignSelf: "end" }}><input type="checkbox" checked={!!p.partialBooking} onChange={(e) => setP({ ...p, partialBooking: e.target.checked })} />Book half at the profit target (needs 2+ lots)</label>
                 </div>
                 <div><button className="btn sm" onClick={() => { setP(IND_DEFAULTS); setView(VIEW_DEFAULTS); }}>Reset to the script's defaults</button></div>
               </div>

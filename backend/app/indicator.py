@@ -42,6 +42,15 @@ DEFAULTS = {
     # to take BUYs in, e.g. "10,11,14" (empty = all hours)
     "targetPoints": 0.0,
     "algoHours": "",
+    # Strategy / algo exits: trail the stop once up trailStartPoints (0 = off), trailGapPoints under the best
+    # price; partialBooking = book half at the target and run the rest (needs 2+ lots); exitTime "HH:MM" closes
+    # the trade and stops new ones; maxTradesPerDay caps the buys (0 = no cap); algoLots = size of each buy
+    "trailStartPoints": 0.0,
+    "trailGapPoints": 10.0,
+    "partialBooking": False,
+    "exitTime": "",
+    "maxTradesPerDay": 0,
+    "algoLots": 1,
     # A: IV formula. "trader" = |spot − strike| (as in the scripts); "perSide" = textbook intrinsic
     "ivFormula": "trader",
     "ivAngle": 0.5,                 # A: IV slope threshold (~45°)

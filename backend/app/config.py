@@ -58,6 +58,11 @@ DEFAULT_SETTINGS = {
         "require_stop_loss": False,            # entry orders must carry a stop-loss
         "auto_stop_loss_points": 10,           # every BUY gets a stop this many points under its fill (0 = off)
         "algo_target_points": 0,               # algo buys book profit this many points over the fill (0 = off)
+        "algo_trail_start_points": 0,          # once the algo trade is up this many points, its stop trails (0 = off)
+        "algo_trail_gap_points": 10,           # ...staying this many points under the best price since the buy
+        "algo_partial_booking": False,         # at the target, book half and move the stop to the buy price for the rest
+        "algo_exit_time": "",                  # HH:MM IST: the algo closes its trade and takes no new one after this
+        "algo_max_trades_per_day": 0,          # algo buys per day (0 = no cap)
         "loss_streak_cooloff": 3,              # consecutive losing trades before cool-off
         "cooloff_minutes": 30,
         "enforce_market_hours": True,          # only when the data source is NSE

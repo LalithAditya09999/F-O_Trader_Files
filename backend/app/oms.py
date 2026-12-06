@@ -261,9 +261,12 @@ class Engine:
                                      f"({sl_pts:g} points under the ₹{order['avg_paise'] / 100:.2f} buy).")
 
         # Algo buys: book profit N points over the fill
+        # (with partial booking on 2+ lots, manage_algo books half instead of a full-size target order)
         tgt_pts = float(settings["risk"].get("algo_target_points") or 0)
+        lot = settings["lot_sizes"].get(order["symbol"], 1)
+        partial = settings["risk"].get("algo_partial_booking") and order["filled_qty"] >= 2 * lot
         if (order["role"] == "ENTRY" and order["side"] == "BUY" and order.get("strategy") == "DRB algo"
-                and not order["target_paise"] and tgt_pts > 0 and order["avg_paise"]):
+                and not order["target_paise"] and tgt_pts > 0 and order["avg_paise"] and not partial):
             tgt = int(round((order["avg_paise"] + tgt_pts * 100) / 5) * 5)
             db.execute("UPDATE orders SET target_paise=? WHERE id=?", (tgt, order["id"]))
             order = {**order, "target_paise": tgt}
@@ -487,7 +490,134 @@ class Engine:
                         self.square_off(why=f"Auto square-off of MIS at {sq}", actor="system", product="MIS")
                     risk.set_day_state(misSquaredOff=db.today_ist())
 
+            # restart recovery (all long positions on the first pass) + algo exits (every pass)
+            self.ensure_stops(settings, only_algo=self._recovered)
+            self._recovered = True
+            self.manage_algo(settings)
+
             alerts.evaluate(self.md, settings, pf, engine=self)
+
+    # ── algo exits and recovery ──────────────────────────────────────────────
+    _recovered = False
+
+    @staticmethod
+    def _algo_entry(p):
+        """The algo's filled BUY behind an open position, or None when the latest buy was a manual one."""
+        o = db.query_one(
+            "SELECT * FROM orders WHERE role='ENTRY' AND side='BUY' AND status='FILLED' "
+            "AND symbol=? AND expiry=? AND strike=? AND opt_type=? AND product=? ORDER BY created_at DESC LIMIT 1",
+            (p["symbol"], p["expiry"], p["strike"], p["optType"], p["product"]))
+        return o if o and o["strategy"] == "DRB algo" else None
+
+    @staticmethod
+    def _working_stops(p):
+        return db.query(
+            "SELECT * FROM orders WHERE role='SL' AND side='SELL' AND status IN ('OPEN','TRIGGER_PENDING') "
+            "AND symbol=? AND expiry=? AND strike=? AND opt_type=? AND product=? ORDER BY created_at",
+            (p["symbol"], p["expiry"], p["strike"], p["optType"], p["product"]))
+
+    def _place_stop(self, p, qty, trigger, oco_group, note):
+        return self.place({"symbol": p["symbol"], "expiry": p["expiry"], "strike": p["strike"], "optType": p["optType"],
+                           "side": "SELL", "qty": qty, "orderType": "SL-M", "triggerPrice": trigger / 100,
+                           "product": p["product"], "strategy": "DRB algo" if oco_group else None, "note": note},
+                          role="SL", system=True, oco_group=oco_group)
+
+    def ensure_stops(self, settings, only_algo=False):
+        """
+        Every long position must be covered by working stop-loss orders for its full size.
+        After a crash or restart (or a failed stop order) the missing part is put back:
+        at the automatic stop under the average price, or closed at market if the price is
+        already below that stop. Runs for every long position once after start-up, then
+        for the algo's positions on every pass.
+        """
+        pts = float(settings["risk"].get("auto_stop_loss_points") or 0)
+        if pts <= 0:
+            return
+        for p in self.portfolio(settings)["positions"]:
+            if p["netQty"] <= 0:
+                continue
+            entry = self._algo_entry(p)
+            if only_algo and not entry:
+                continue
+            missing = p["netQty"] - sum(o["qty"] - o["filled_qty"] for o in self._working_stops(p))
+            if missing <= 0:
+                continue
+            stop = int(round((p["avgPaise"] - pts * 100) / 5) * 5)
+            if stop <= 0 or p["ltpPaise"] <= stop:
+                self.square_off(p["key"], why=f"Recovery: {p['instrument']} had no stop-loss and is already "
+                                              f"below ₹{stop / 100:.2f}", actor="system")
+                alerts.event("crit", f"RECOVERY: {p['instrument']} had no stop-loss and the price is already under "
+                                     f"₹{stop / 100:.2f}, so it was closed at market.")
+                continue
+            res = self._place_stop(p, missing, stop, entry["id"] if entry else None,
+                                   f"Recovery stop-loss for {p['instrument']}")
+            audit.log("STOP_RECOVERED", {"position": p["key"], "qty": missing, "trigger": stop,
+                                         "order": res["order"]["id"], "status": res["order"]["status"]}, actor="system")
+            alerts.event("crit", f"RECOVERY: {p['instrument']} had {missing} unprotected; stop-loss put back at "
+                                 f"₹{stop / 100:.2f} ({res['order']['status'].lower()}).")
+
+    def manage_algo(self, settings):
+        """
+        Exits for the algo's open trades, checked on every pass (state lives in the orders
+        table, so it carries on after a restart):
+          time exit     past algo_exit_time            -> close at market
+          half booking  price reaches the target        -> sell half, stop for the rest moved up to the buy price
+          trailing stop up algo_trail_start_points      -> stop follows algo_trail_gap_points under the price
+                                                           (moved in steps of at least 1 point, never down)
+        """
+        r = settings["risk"]
+        tick = settings["tick_size_paise"]
+        rnd = lambda v: int(v // tick * tick)
+        now = db.now_ist()
+        exit_t = (r.get("algo_exit_time") or "").strip()
+        for p in self.portfolio(settings)["positions"]:
+            if p["netQty"] <= 0:
+                continue
+            entry = self._algo_entry(p)
+            if not entry:
+                continue
+            try:
+                if exit_t and now.strftime("%H:%M") >= exit_t:
+                    self.square_off(p["key"], why=f"Algo time exit at {exit_t}", actor="algo")
+                    alerts.event("info", f"Algo closed {p['instrument']}: time exit at {exit_t}.")
+                    continue
+                ltp, avg = p["ltpPaise"], entry["avg_paise"]
+                stops = self._working_stops(p)
+                stop = stops[0] if stops else None
+                lot = settings["lot_sizes"].get(p["symbol"], 1)
+
+                tgt_pts = float(r.get("algo_target_points") or 0)
+                done_key = f"algo:half:{entry['id']}"
+                if (r.get("algo_partial_booking") and tgt_pts > 0 and ltp >= avg + tgt_pts * 100
+                        and p["netQty"] >= 2 * lot and not db.get_state(done_key)):
+                    db.set_state(done_key, True)
+                    half = (p["netQty"] // lot // 2) * lot
+                    self.place({"symbol": p["symbol"], "expiry": p["expiry"], "strike": p["strike"],
+                                "optType": p["optType"], "side": "SELL", "qty": half, "orderType": "MARKET",
+                                "product": p["product"], "strategy": "DRB algo",
+                                "note": f"Algo: half booked at +{tgt_pts:g} points"}, role="TARGET", system=True)
+                    # one stop for the rest, at the buy price or higher: never sells more than is held
+                    trig = max(rnd(avg), *(s["trigger_paise"] for s in stops)) if stops else rnd(avg)
+                    for s in stops:
+                        self._cancel_row(s, "Replaced after half booking", actor="algo")
+                    rest = p["netQty"] - half
+                    self._place_stop(p, rest, trig, entry["id"], f"Algo: stop for the rest after half booking")
+                    alerts.event("warn", f"Algo booked half of {p['instrument']} ({half} qty) at +{tgt_pts:g} points; "
+                                         f"stop for the other {rest} moved to ₹{trig / 100:.2f}.")
+                    continue
+
+                start, gap = float(r.get("algo_trail_start_points") or 0), float(r.get("algo_trail_gap_points") or 0)
+                if start > 0 and gap > 0 and stop and ltp >= avg + start * 100:
+                    new = rnd(ltp - gap * 100)
+                    if new >= stop["trigger_paise"] + 100:
+                        self.modify(stop["id"], {"triggerPrice": new / 100})
+                        audit.log("ALGO_TRAIL", {"order": stop["id"], "from": stop["trigger_paise"], "to": new}, actor="algo")
+                        if not db.get_state(f"algo:trail:{entry['id']}"):
+                            db.set_state(f"algo:trail:{entry['id']}", True)
+                            alerts.event("info", f"Algo trailing stop on for {p['instrument']}: stop moved up to "
+                                                 f"₹{new / 100:.2f}, and follows the price {gap:g} points behind.")
+            except Exception as e:      # an exit problem must be loud, but must not stop the loop
+                alerts.event("crit", f"Algo exit problem on {p['instrument']}: {e}. Check this position now.")
 
     def reset_paper(self):
         if self.broker().is_live:

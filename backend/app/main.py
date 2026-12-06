@@ -5,6 +5,7 @@ Run from the project folder:   python run.py
 """
 
 import logging
+import re
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -355,18 +356,27 @@ def get_indicator(request: Request, symbol: str | None = None, expiry: str | Non
     sl = float(params.get("slPoints", indicator.DEFAULTS["slPoints"]))
     tgt = float(params.get("targetPoints") or 0)
     hours = backtest.parse_hours(params.get("algoHours"))
+    exit_time = str(params.get("exitTime") or "").strip()
+    if exit_time and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", exit_time):
+        raise HTTPException(400, "exitTime must be a time like 10:45")
+    lots = int(params.get("algoLots") or 1)
+    if not 1 <= lots <= 50:
+        raise HTTPException(400, "algoLots must be between 1 and 50")
+    exits = {"trail_start": float(params.get("trailStartPoints") or 0), "trail_gap": float(params.get("trailGapPoints") or 0),
+             "partial": bool(params.get("partialBooking")), "exit_time": exit_time,
+             "max_per_day": int(params.get("maxTradesPerDay") or 0), "lots": lots}
     for side in ("selected", "opposite"):
         r = res.get(side)
         if not r or not r.get("bars"):
             continue
         label = f"{symbol} {strike} {r.get('optType', '')}".strip()
-        tr, ch = backtest.trades(r, lot, sl, settings["charges"], label, tgt, hours)
+        tr, ch = backtest.trades(r, lot, sl, settings["charges"], label, tgt, hours, **exits)
         # every hour, unfiltered, so the hourly table shows the hours you left out too
-        tr_all, _ = backtest.trades(r, lot, sl, settings["charges"], label, tgt, None) if hours else (tr, ch)
+        tr_all, _ = backtest.trades(r, lot, sl, settings["charges"], label, tgt, None, **exits) if hours else (tr, ch)
         perf = reports.performance({"closed": tr}, settings["starting_capital_paise"], ch)
         perf["closed"] = perf.pop("tradeList")[::-1]
         perf["byHour"] = reports._by_hour(tr_all, settings["starting_capital_paise"])
-        perf.update({"lot": lot, "slPoints": sl, "targetPoints": tgt,
+        perf.update({"lot": lot, "lots": lots, "slPoints": sl, "targetPoints": tgt,
                      "hours": sorted(hours) if hours else None, "bars": len(r["bars"])})
         r["strategy"] = perf
     return res
@@ -425,6 +435,10 @@ def put_settings(payload: dict = Body(...)):
         if changed and (st.get("kill") or risk.cooloff_active(st)):
             raise OrderError("Risk limits are locked while the kill switch or a cool-off is active. "
                              "Changing rules mid-tilt defeats their purpose.")
+        for k in ("auto_square_off_time", "algo_exit_time"):
+            v = changed.get(k)
+            if v and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(v)):
+                raise OrderError(f"risk.{k} must be a time like 09:45 or 15:15")
         for k, v in changed.items():
             if isinstance(current["risk"].get(k), (int, float)) and not isinstance(current["risk"].get(k), bool):
                 if not isinstance(v, (int, float)) or v < 0:
