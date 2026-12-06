@@ -226,6 +226,10 @@ def get_state(since_event: int = 0):
             if settings["risk"]["max_daily_loss_paise"] else 0,
         },
         "events": alerts.recent_events(50, since_event),
+        "algoOffers": [{**o, "secondsLeft": max(0, int(o["expiresAt"] - time.time())),
+                        "ltpPaise": int(round(((md.quote(o["symbol"], o["expiry"], o["strike"], o["optType"]) or {}).get("ltp") or 0) * 100))}
+                       for o in alerts.offers()],
+        "algoTrades": engine.algo_trades(settings),
         "market": md.status(settings),
         "broker": {"name": settings["broker"], "live": engine.broker(settings).is_live, "algoTag": settings["algo_tag"]},
         "serverTime": db.ts(),
@@ -471,6 +475,22 @@ def put_settings(payload: dict = Body(...)):
     diff = {k: {"from": before.get(k), "to": after.get(k)} for k in payload if before.get(k) != after.get(k)}
     audit.log("SETTINGS_CHANGED", diff)
     return {"settings": after}
+
+
+# ── the trader steps in on the algo ─────────────────────────────────────────
+
+@app.post("/api/algo/offers/{oid}")
+def answer_offer(oid: str, payload: dict = Body(...)):
+    try:
+        res = alerts.resolve_offer(engine, oid, bool(payload.get("buy")))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    return {"order": res and res["order"]}
+
+
+@app.post("/api/algo/trade")
+def algo_trade_action(payload: dict = Body(...)):
+    return engine.algo_action(str(payload.get("key") or ""), str(payload.get("action") or ""))
 
 
 # ── demo mode: replay a real recorded day ───────────────────────────────────

@@ -5,6 +5,8 @@ the condition clears.
 """
 
 import json
+import time
+import uuid
 
 from . import db
 
@@ -190,6 +192,9 @@ def _algo_act(engine, settings, a, ch, expiry, strike, opt, hits, name):
         elif "BUY" in hits and pos is None and hours and db.now_ist().hour not in hours:
             event("info", f"Algo skipped the BUY on {name}: {db.now_ist():%H:%M} is outside its trading hours "
                           f"({', '.join(f'{h}:00' for h in sorted(hours))}).", a["id"])
+        elif "BUY" in hits and pos is None and p.get("confirm"):
+            lots = max(1, int(p.get("algoLots", 1)))
+            _offer(engine, a, ch["symbol"], expiry, strike, opt, lots * settings["lot_sizes"].get(ch["symbol"], 1), name)
         elif "BUY" in hits and pos is None:
             lots = max(1, int(p.get("algoLots", 1)))
             qty = lots * settings["lot_sizes"].get(ch["symbol"], 1)
@@ -201,6 +206,8 @@ def _algo_act(engine, settings, a, ch, expiry, strike, opt, hits, name):
                 event("crit", f"Algo BUY on {name} was blocked: {'; '.join(res.get('blocks') or [o.get('reject_reason') or ''])}", a["id"])
             else:
                 event("info", f"Algo bought {qty} × {name} ({o['status'].lower()}).", a["id"])
+        elif ({"SELL", "EXIT"} & set(hits)) and pos is not None and pos["netQty"] > 0 and engine.taken_over(pos):
+            event("warn", f"SELL signal on {name}. You took over this trade, so the algo leaves the exit to you.", a["id"])
         elif ({"SELL", "EXIT"} & set(hits)) and pos is not None and pos["netQty"] > 0:
             engine.square_off(pos["key"], why=f"Algo: SELL signal on {name}", actor="algo")
             event("info", f"Algo sold {pos['netQty']} × {name} on the SELL signal.", a["id"])
@@ -208,11 +215,84 @@ def _algo_act(engine, settings, a, ch, expiry, strike, opt, hits, name):
         event("crit", f"Algo error on {name}: {e}", a["id"])
 
 
+# ── "ask me first": the algo offers each BUY and the trader taps Buy or Skip ──
+OFFER_SECONDS = 90
+
+
+def offers():
+    return db.get_state("algo:offers") or []
+
+
+def _offer(engine, a, symbol, expiry, strike, opt, qty, name):
+    q = engine.md.quote(symbol, expiry, strike, opt) or {}
+    rp = engine.md.replay
+    paused = bool(rp.active and not rp.paused and not rp.finished())
+    if paused:                      # in a demo replay, hold the market still while the trader decides
+        rp.control(paused=True)
+    lst = [o for o in offers() if o["ruleId"] != a["id"]]   # a newer signal replaces an unanswered one
+    o = {"id": uuid.uuid4().hex[:8], "ruleId": a["id"], "symbol": symbol, "expiry": expiry, "strike": int(strike),
+         "optType": opt, "qty": qty, "name": name, "pricePaise": int(round((q.get("ltp") or 0) * 100)),
+         "signalAt": db.now_ist().strftime("%H:%M"), "expiresAt": time.time() + OFFER_SECONDS, "pausedReplay": paused}
+    db.set_state("algo:offers", lst + [o])
+    event("crit", f"BUY signal on {name} at ₹{o['pricePaise'] / 100:.2f}. The algo is waiting for you: "
+                  f"Buy now or Skip ({OFFER_SECONDS} s)." + (" Replay paused." if paused else ""), a["id"])
+
+
+def _resume(engine, o):
+    rp = engine.md.replay
+    if o.get("pausedReplay") and rp.active and rp.paused and not any(x.get("pausedReplay") for x in offers()):
+        rp.control(paused=False)
+
+
+def resolve_offer(engine, oid, accept):
+    lst = offers()
+    o = next((x for x in lst if x["id"] == oid), None)
+    if not o:
+        raise ValueError("This signal was already answered or has expired.")
+    db.set_state("algo:offers", [x for x in lst if x["id"] != oid])
+    try:
+        if not accept:
+            event("info", f"You skipped the BUY on {o['name']}.", o["ruleId"])
+            return None
+        settings = db.get_settings()
+        held = any(p["netQty"] and p["symbol"] == o["symbol"] and p["expiry"] == o["expiry"]
+                   and int(p["strike"]) == o["strike"] and p["optType"] == o["optType"]
+                   for p in engine.portfolio(settings)["positions"])
+        if held:
+            raise ValueError(f"You already hold {o['name']}.")
+        res = engine.place({"symbol": o["symbol"], "expiry": o["expiry"], "strike": o["strike"], "optType": o["optType"],
+                            "side": "BUY", "qty": o["qty"], "orderType": "MARKET", "product": "MIS",
+                            "strategy": "DRB algo", "note": f"Algo: BUY signal on {o['name']}, bought by the trader"})
+        od = res["order"]
+        if od["status"] == "REJECTED" or res.get("blocks"):
+            event("crit", f"BUY on {o['name']} was blocked: {'; '.join(res.get('blocks') or [od.get('reject_reason') or ''])}", o["ruleId"])
+        else:
+            event("info", f"You bought {o['qty']} × {o['name']} at ₹{(od.get('avg_paise') or 0) / 100:.2f}. "
+                          f"The algo manages its exits unless you take over.", o["ruleId"])
+        return res
+    finally:
+        _resume(engine, o)
+
+
+def expire_offers(engine):
+    lst = offers()
+    now = time.time()
+    gone = [o for o in lst if o["expiresAt"] < now]
+    if not gone:
+        return
+    db.set_state("algo:offers", [o for o in lst if o["expiresAt"] >= now])
+    for o in gone:
+        event("info", f"No answer in {OFFER_SECONDS} s, so the algo skipped the BUY on {o['name']}.", o["ruleId"])
+        if engine:
+            _resume(engine, o)
+
+
 _last_ind_eval = [0.0]
 
 
 def evaluate(md, settings, pf, engine=None):
     import time as _t
+    expire_offers(engine)
     # a replay runs many minutes a second, so check signals on every pass
     run_ind = _t.time() - _last_ind_eval[0] > (0 if settings.get("data_source") == "replay" else 15)
     if run_ind:

@@ -510,6 +510,104 @@ class Engine:
         return o if o and o["strategy"] == "DRB algo" else None
 
     @staticmethod
+    def taken_over(p):
+        """True when the trader took control of this algo trade (the algo then leaves its exits alone)."""
+        e = Engine._algo_entry(p)
+        return bool(e and db.get_state(f"algo:manual:{e['id']}"))
+
+    @staticmethod
+    def _legs(p):
+        return db.query(
+            "SELECT * FROM orders WHERE role IN ('SL','TARGET') AND side='SELL' AND status IN ('OPEN','TRIGGER_PENDING') "
+            "AND symbol=? AND expiry=? AND strike=? AND opt_type=? AND product=? ORDER BY created_at",
+            (p["symbol"], p["expiry"], p["strike"], p["optType"], p["product"]))
+
+    def algo_trades(self, settings):
+        """The algo's open trades with their stop and target, for the trader's control panel."""
+        out = []
+        for p in self.portfolio(settings)["positions"]:
+            if p["netQty"] <= 0:
+                continue
+            e = self._algo_entry(p)
+            if not e:
+                continue
+            legs = self._legs(p)
+            stops = [o["trigger_paise"] for o in legs if o["role"] == "SL"]
+            tgts = [o["limit_paise"] for o in legs if o["role"] == "TARGET"]
+            lot = settings["lot_sizes"].get(p["symbol"], 1)
+            out.append({"key": p["key"], "instrument": p["instrument"], "qty": p["netQty"], "lots": p["netQty"] // lot,
+                        "avgPaise": p["avgPaise"], "ltpPaise": p["ltpPaise"],
+                        "points": round((p["ltpPaise"] - p["avgPaise"]) / 100, 2),
+                        "pnlPaise": (p["ltpPaise"] - p["avgPaise"]) * p["netQty"],
+                        "stopPaise": max(stops) if stops else None, "targetPaise": min(tgts) if tgts else None,
+                        "manual": bool(db.get_state(f"algo:manual:{e['id']}")),
+                        "halfDone": bool(db.get_state(f"algo:half:{e['id']}"))})
+        return out
+
+    def algo_action(self, key, action):
+        """The trader steps in on an algo trade: book, book half, stop to the buy price, or take over."""
+        settings = self.settings()
+        p = next((x for x in self.portfolio(settings)["positions"] if x["key"] == key and x["netQty"] > 0), None)
+        if not p:
+            raise OrderError("That trade is no longer open.")
+        e = self._algo_entry(p)
+        if not e:
+            raise OrderError("This is not an algo trade.")
+        tick = settings["tick_size_paise"]
+        lot = settings["lot_sizes"].get(p["symbol"], 1)
+        name = p["instrument"]
+        gain = lambda: f"{(p['ltpPaise'] - p['avgPaise']) / 100:+.2f} points"
+        if action == "book":
+            res = self.square_off(key, why="Trader booked the algo trade", actor="user")
+            msg = f"You booked {name} at about ₹{p['ltpPaise'] / 100:.2f} ({gain()})."
+        elif action == "half":
+            if p["netQty"] < 2 * lot:
+                raise OrderError("Book half needs 2 or more lots.")
+            half = (p["netQty"] // lot // 2) * lot
+            rest = p["netQty"] - half
+            with db.ENGINE_LOCK:
+                legs = self._legs(p)
+                for o in legs:                 # resize the exits first, so nothing can sell more than is held
+                    self._cancel_row(o, "Resized after the trader booked half", actor="user")
+                res = self.place({"symbol": p["symbol"], "expiry": p["expiry"], "strike": p["strike"], "optType": p["optType"],
+                                  "side": "SELL", "qty": half, "orderType": "MARKET", "product": p["product"],
+                                  "strategy": "DRB algo", "note": "Trader booked half of the algo trade"},
+                                 role="SQUAREOFF", system=True)
+                stops = [o["trigger_paise"] for o in legs if o["role"] == "SL"]
+                if stops:
+                    self._place_stop(p, rest, max(stops), e["id"], "Stop for the rest after the trader booked half")
+                tgts = [o["limit_paise"] for o in legs if o["role"] == "TARGET"]
+                if tgts:
+                    self.place({"symbol": p["symbol"], "expiry": p["expiry"], "strike": p["strike"], "optType": p["optType"],
+                                "side": "SELL", "qty": rest, "orderType": "LIMIT", "limitPrice": min(tgts) / 100,
+                                "product": p["product"], "strategy": "DRB algo", "note": "Target for the rest"},
+                               role="TARGET", system=True, oco_group=e["id"])
+                db.set_state(f"algo:half:{e['id']}", True)
+            msg = f"You booked half of {name} ({half} qty, {gain()}); {rest} still open with its stop."
+        elif action == "breakeven":
+            be = -(-p["avgPaise"] // tick) * tick
+            if p["ltpPaise"] <= be:
+                raise OrderError("The price is not above your buy price yet, so the stop can't move there.")
+            stops = [o for o in self._legs(p) if o["role"] == "SL"]
+            if not stops:
+                raise OrderError("This trade has no working stop-loss to move.")
+            for s in stops:
+                if s["trigger_paise"] < be:
+                    self.modify(s["id"], {"triggerPrice": be / 100})
+            res = None
+            msg = f"Stop for {name} moved up to your buy price, ₹{be / 100:.2f}: this trade can no longer lose (except slippage)."
+        elif action == "takeover":
+            db.set_state(f"algo:manual:{e['id']}", True)
+            res = None
+            msg = (f"You control {name} now. The algo won't trail, book half, time-exit or sell it on a signal; "
+                   f"its stop-loss and target orders stay until you change them.")
+        else:
+            raise OrderError("Unknown action")
+        audit.log("ALGO_TRADER_ACTION", {"position": key, "action": action, "ltp": p["ltpPaise"]}, actor="user")
+        alerts.event("info", msg)
+        return {"message": msg, "result": res}
+
+    @staticmethod
     def _working_stops(p):
         return db.query(
             "SELECT * FROM orders WHERE role='SL' AND side='SELL' AND status IN ('OPEN','TRIGGER_PENDING') "
@@ -574,7 +672,7 @@ class Engine:
             if p["netQty"] <= 0:
                 continue
             entry = self._algo_entry(p)
-            if not entry:
+            if not entry or db.get_state(f"algo:manual:{entry['id']}"):    # the trader took this one over
                 continue
             try:
                 if exit_t and now.strftime("%H:%M") >= exit_t:

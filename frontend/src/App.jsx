@@ -9,6 +9,7 @@ import AlertsPage from "./pages/AlertsPage.jsx";
 import OrdersPage from "./pages/OrdersPage.jsx";
 import AccountPage from "./pages/AccountPage.jsx";
 import { ReplayBar, startReplay } from "./components/Replay.jsx";
+import AlgoControl from "./components/AlgoControl.jsx";
 
 // Five places, named in words (Kite's principle: a few plain destinations).
 export const PAGES = [
@@ -77,9 +78,10 @@ export default function App() {
             // desktop notification: reaches the trader even when this tab is in the background
             if ("Notification" in window && Notification.permission === "granted" && e.level !== "info") {
               try {
-                new Notification(e.level === "crit" ? "Trading alert: action needed" : "Trading alert", {
+                const n = new Notification(e.level === "crit" ? "Trading alert: action needed" : "Trading alert", {
                   body: e.message, tag: "evt-" + e.id, requireInteraction: e.level === "crit",
                 });
+                n.onclick = () => { window.focus(); n.close(); };   // jump straight to the Buy / Skip buttons
               } catch { /* some browsers only allow notifications from a service worker */ }
             }
           });
@@ -162,6 +164,7 @@ export default function App() {
         </div>
       )}
       <ReplayBar ctx={ctx} />
+      <AlgoControl ctx={ctx} />
       <main className="page">
         {page === "watch" && <WatchPage ctx={ctx} />}
         {page === "chain" && <ChainPage ctx={ctx} />}

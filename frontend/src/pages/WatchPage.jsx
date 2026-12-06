@@ -9,6 +9,7 @@ export const IND_DEFAULTS = {
   ivFormula: "trader", ivAngle: 0.5, probRsiLen: 7, volMult: 2, adxLen: 14, pivotLen: 14, rsi2Len: 9,
   midZonePct: 0.1, preOpen: "", advanced: true, advRsiLen: 7, slPoints: 10, targetPoints: 0, algoHours: "",
   trailStartPoints: 0, trailGapPoints: 10, partialBooking: false, exitTime: "", maxTradesPerDay: 0, algoLots: 1,
+  askFirst: false,
 };
 // Defaults follow the trader's email of 13 May 2026: set 1 IV/TV, set 2 Call IV/Put IV, set 3 Premium/Entry; no T1/T2 lines.
 const VIEW_DEFAULTS = { ivtv: true, callput: true, itm: false, targets: false, allSignals: false, candles: "ivtv", shade: false };
@@ -142,11 +143,11 @@ export default function WatchPage({ ctx }) {
     ].filter(Boolean);
     if (!confirm(`Start the paper algo on ${chain.symbol} ${strike} ${pick.optType} (${p.tf} min)?
 
-On every BUY signal${p.algoHours ? ` in the hours ${p.algoHours}` : ""} it buys ${lots} lot${lots > 1 ? "s" : ""} (paper money)${Number(p.maxTradesPerDay) ? `, at most ${p.maxTradesPerDay} trade(s) a day` : ""}. It exits on ${exits.join(", ")}. Results build up in Account → Funds and performance.`)) return;
+On every BUY signal${p.algoHours ? ` in the hours ${p.algoHours}` : ""} it ${p.askFirst ? "asks you first (Buy now / Skip, 90 seconds) and then " : ""}buys ${lots} lot${lots > 1 ? "s" : ""} (paper money)${Number(p.maxTradesPerDay) ? `, at most ${p.maxTradesPerDay} trade(s) a day` : ""}. It exits on ${exits.join(", ")}. Results build up in Account → Funds and performance.`)) return;
     try {
       const inputs = Object.fromEntries(Object.entries(p).filter(([, v]) => v !== "" && v != null));
       await api("/alerts", { method: "POST", body: { kind: "INDICATOR_SIGNAL", label: `Algo (paper): ${chain.symbol} ${strike} ${pick.optType}, ${p.tf} min`,
-        params: { symbol: chain.symbol, expiry: chain.expiry, strike, optType: pick.optType, tf: p.tf, length: p.length, watch: "selected", inputs, autoTrade: true, algoLots: lots } } });
+        params: { symbol: chain.symbol, expiry: chain.expiry, strike, optType: pick.optType, tf: p.tf, length: p.length, watch: "selected", inputs, autoTrade: true, algoLots: lots, confirm: !!p.askFirst } } });
       // the order exits follow the chart's inputs (locked while the kill switch / cool-off is on)
       await api("/settings", { method: "PUT", body: { risk: {
         auto_stop_loss_points: Number(p.slPoints || 10), algo_target_points: Number(p.targetPoints || 0),
@@ -285,6 +286,7 @@ On every BUY signal${p.algoHours ? ` in the hours ${p.algoHours}` : ""} it buys 
                   <div className="field"><label>Close the trade at (HH:MM, blank = off)</label>
                     <input type="time" value={p.exitTime || ""} onChange={(e) => setP({ ...p, exitTime: e.target.value })} /></div>
                   <label className="check" style={{ alignSelf: "end" }}><input type="checkbox" checked={!!p.partialBooking} onChange={(e) => setP({ ...p, partialBooking: e.target.checked })} />Book half at the profit target (needs 2+ lots)</label>
+                  <label className="check" style={{ alignSelf: "end" }}><input type="checkbox" checked={!!p.askFirst} onChange={(e) => setP({ ...p, askFirst: e.target.checked })} />Ask me before each buy (Buy now / Skip)</label>
                 </div>
                 <div><button className="btn sm" onClick={() => { setP(IND_DEFAULTS); setView(VIEW_DEFAULTS); }}>Reset to the script's defaults</button></div>
               </div>
